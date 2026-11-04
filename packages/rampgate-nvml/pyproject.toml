@@ -1,7 +1,7 @@
 [project]
 name = "rampgate-nvml"
 version = "0.1.0"
-description = "NVIDIA GPU probe for rampgate (NVML), with process-to-container mapping."
+description = "NVIDIA GPU probe for the rampgate admission scheduler: capacity, used memory and per-process usage through NVML, plus process-to-container mapping."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]

@@ -8,7 +8,19 @@ rampgate is an **observation-based admission scheduler**: a small, embeddable, p
 - **Observed-peak reservation:** reserve `observed_peak × safety_margin`, growing if the peak grows.
 - **OOM feedback:** an OOM grows the estimate and re-queues the job to resume from its checkpoint.
 
+It is not a cluster manager. You keep your executor (Docker, a process pool, a batch system), your control loop and your clock; rampgate tells you when to start and stop what, and explains why a job is waiting.
+
+## Install
+
+```sh
+pip install rampgate
+```
+
+Python 3.11 or newer. The core imports only the standard library.
+
 ## Quickstart
+
+Three jobs that ramp to 9 GB each on one 24 GB GPU, in rampgate's deterministic simulator:
 
 ```python
 from rampgate import Device, FifoPolicy, Job, MarkStable, Resources, Start
@@ -26,6 +38,26 @@ for tick in trace.ticks:
 print("OOM kills:", trace.world.oom_count, " finished at t =", trace.ticks[-1].now)
 ```
 
-Adapters for real machines: [`rampgate-nvml`](https://pypi.org/project/rampgate-nvml/) (NVIDIA GPUs), [`rampgate-psutil`](https://pypi.org/project/rampgate-psutil/) (host RAM/CPU), [`rampgate-docker`](https://pypi.org/project/rampgate-docker/) (Docker executor).
+The jobs ramp one at a time and are reserved at their observed peaks. The third has no history, so it starts in the room that is left, is OOM-killed once (a first-contact OOM), and resumes from its checkpoint once it really fits.
 
-Status: alpha. All benchmark results come from rampgate's deterministic simulator; a demonstration on one laptop GPU is described in the [repository](https://github.com/KebanFiru/rampgate), along with the benchmark, its methodology and the limits of what was tested.
+## On real machines
+
+Drive the same `Engine` from your own loop: feed it observations, call `tick`, and apply the actions it returns. See [Integrating rampgate in your scheduler](https://kebanfiru.github.io/rampgate/integrating/). Adapters:
+
+- [`rampgate-nvml`](https://pypi.org/project/rampgate-nvml/): NVIDIA GPU memory, per-process usage
+- [`rampgate-psutil`](https://pypi.org/project/rampgate-psutil/): host RAM and CPU
+- [`rampgate-docker`](https://pypi.org/project/rampgate-docker/): runs jobs as containers, classifies their exits
+
+## Results and limits
+
+In six simulated scenarios (freeze 2, held-out seeds 2000–2019), rampgate had no OOMs except a few first-contact ones (a median of 0–1 per run, all in cold runs) and finished in 0.12–0.75× the makespan of `Serial`, the other strategy that is OOM-free in every scenario. The price is makespan: warm rampgate took 1.07–1.59× as long as `GreedyFree` (per-seed medians), which OOMs hundreds of times per run in five of the six scenarios, and it missed its own ≤ 1.2× target (ratio of medians) in four of six. In the TrainQ-like scenario (e) no strategy OOMs, so rampgate's extra makespan (1.20× warm, 1.50× cold) buys nothing there; this scenario likely has too little memory pressure.
+
+All benchmark results are from rampgate's deterministic simulator. Demonstrated (not benchmarked) on one laptop GPU (RTX 4050, 6 GB) with synthetic memory-hog containers: probation, a Rule V vacate and an OOM→Rule O cycle, checked by script. Not yet tested: multiple GPUs, gang jobs, CPU devices, a real framework's caching allocator, orchestrator restart, sub-second spikes.
+
+Status: alpha. The API may change while the version is 0.x. The first held-out evaluation failed its gates (6 OOMs); the second passed after the fixes listed in the [benchmark methodology](https://kebanfiru.github.io/rampgate/benchmark/#methodology).
+
+## Links
+
+[Documentation](https://kebanfiru.github.io/rampgate/) · [Source](https://github.com/KebanFiru/rampgate) · [Changelog](https://github.com/KebanFiru/rampgate/blob/main/packages/rampgate/CHANGELOG.md)
+
+Apache-2.0.

@@ -9,7 +9,7 @@ rampgate is an **observation-based admission scheduler** packaged as a small, em
 - **Observed-peak reservation:** reserve `observed_peak × safety_margin`, growing if the peak grows.
 - **OOM feedback:** an OOM grows the estimate and re-queues the job to resume from its checkpoint.
 
-**Status:** pre-alpha. L4 gates: failed on the first held-out evaluation (freeze-1, 6 OOMs); met on the second held-out set (freeze-2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology). Not on PyPI yet.
+**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: failed on the first held-out evaluation (freeze-1, 6 OOMs); met on the second held-out set (freeze-2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology).
 
 ## Install
 
@@ -52,6 +52,8 @@ Full tables, the protocol and both held-out evaluations: [docs/benchmark.md](doc
 
 ## Documentation
 
+The full site is at **[kebanfiru.github.io/rampgate](https://kebanfiru.github.io/rampgate/)**.
+
 - [Concepts](docs/concepts.md): resources, devices, jobs, the lifecycle, events and actions
 - [Algorithm](docs/algorithm.md): Rules P, A, S, O and V, the isolation retry, foreign usage
 - [Invariants](docs/invariants.md): the properties the test suite checks
@@ -63,10 +65,10 @@ Full tables, the protocol and both held-out evaluations: [docs/benchmark.md](doc
 
 | Distribution | Purpose |
 |---|---|
-| `rampgate` | Core: model, reducer, decide, policies, estimators, Engine, simulator. Stdlib only. |
-| `rampgate-nvml` | NVIDIA GPU probe; process → container mapping via `/proc/<pid>/cgroup` |
-| `rampgate-psutil` | Host RAM/CPU probe; process-tree usage |
-| `rampgate-docker` | Docker executor, exit classification, event watcher, usage mapper |
+| [`rampgate`](https://pypi.org/project/rampgate/) | Core: model, reducer, decide, policies, estimators, Engine, simulator. Stdlib only. |
+| [`rampgate-nvml`](https://pypi.org/project/rampgate-nvml/) | NVIDIA GPU probe; process → container mapping via `/proc/<pid>/cgroup` |
+| [`rampgate-psutil`](https://pypi.org/project/rampgate-psutil/) | Host RAM/CPU probe; process-tree usage |
+| [`rampgate-docker`](https://pypi.org/project/rampgate-docker/) | Docker executor, exit classification, event watcher, usage mapper |
 
 ## Development
 

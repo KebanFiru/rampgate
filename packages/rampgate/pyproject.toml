@@ -1,7 +1,7 @@
 [project]
 name = "rampgate"
 version = "0.1.0"
-description = "Observation-based admission scheduler: serialized warm-up, observed-peak reservations, OOM feedback. Pure Python, zero dependencies."
+description = "Decides when memory-ramping jobs, such as GPU training, may start: serializes warm-ups, reserves observed peaks, learns from OOMs. Pure Python, zero dependencies, with a deterministic simulator."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
