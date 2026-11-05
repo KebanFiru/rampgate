@@ -34,7 +34,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from scenarios import NAMES, SIM_KWARGS, make
+from scenarios import FAMILY_NAMES, NAMES, SIM_KWARGS, make
 
 import rampgate
 from rampgate import Config, InMemoryHistoryStore, Resources
@@ -78,6 +78,9 @@ GROUPS: dict[str, tuple[Strategy, ...]] = {
     "margins": MARGIN_SWEEP,
 }
 
+# The family scenarios run only these groups (pre-registered with them).
+FAMILY_GROUPS = ("main", "warm")
+
 
 @dataclasses.dataclass(frozen=True)
 class Task:
@@ -112,6 +115,8 @@ def tasks(args: argparse.Namespace) -> list[Task]:
         if group == "sensitivity":
             settings = [(d, c) for d in START_DELAYS for c in CHECKPOINTS]
         for scenario in args.scenarios:
+            if scenario in FAMILY_NAMES and group not in FAMILY_GROUPS:
+                continue
             for delay, ckpt in settings:
                 for strategy in rows:
                     for seed in seeds(args):

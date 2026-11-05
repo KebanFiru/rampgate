@@ -9,10 +9,15 @@ GPUs share the device kind ``"gpu"`` for the same reason.
 
 Units: GPU memory ``vram`` and host ``ram`` in GiB, ``cpu`` in cores, time in
 seconds. Jobs carry no hints except in (d).
+
+The family scenarios (``f_family*``, pre-registered in the design document before
+they were written) give jobs features in ``Job.metadata`` (``family``,
+``batch_size``, ``seq_len``) as config metadata; no other scenario does.
 """
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -21,7 +26,7 @@ from typing import Any
 from rampgate import Device, FifoPolicy, Job, OrderingPolicy, Resources, StagePolicy
 from rampgate.sim import EpochEval, RampPlateau, Scenario, SimJob
 
-__all__ = ["NAMES", "SIM_KWARGS", "Case", "make"]
+__all__ = ["FAMILY_NAMES", "NAMES", "SIM_KWARGS", "Case", "family_templates", "make"]
 
 # Simulator settings shared by every scenario and strategy. A (re)start costs
 # ``start_delay_s`` of process start-up (container, CUDA init, imports) before
@@ -223,6 +228,117 @@ def _trainq(seed: int) -> Case:
     return Case("e_trainq", seed, Scenario(devices, tuple(jobs), seed=seed), policy, 40_000, {})
 
 
+# -- family scenarios -----------------------------------------------------------------------------
+
+BATCHES = (4, 8, 16, 32)
+SEQS = (512, 1024, 2048, 4096)
+_TOKENS_MAX = BATCHES[-1] * SEQS[-1]
+_SEQ2_MAX = BATCHES[-1] * SEQS[-1] ** 2
+# The corner peak P_max range. Rescale rule (pre-registered): at most once, to (60, 70).
+P_MAX_RANGE = (50.0, 65.0)
+_FAMILY_JOBS = 26
+_BLOCK_GIB = 2.0
+
+
+@dataclass(frozen=True, slots=True)
+class FamilyTemplate:
+    """A model family: fixed memory ``m`` (GiB) and the peak ``p_max`` at (32, 4096)."""
+
+    m: float
+    p_max: float
+
+    @property
+    def activations(self) -> float:
+        return self.p_max - self.m
+
+    def linear_base(self, batch: int, seq: int) -> float:
+        """f_family's peak before jitter: ``M + A * b*s / T`` (also the size class)."""
+        return self.m + self.activations * batch * seq / _TOKENS_MAX
+
+    def base(self, batch: int, seq: int, rho: float) -> float:
+        """The peak before jitter, with a share ``rho`` of the activations in seq**2."""
+        linear = (1 - rho) * self.activations * batch * seq / _TOKENS_MAX
+        quadratic = rho * self.activations * batch * seq * seq / _SEQ2_MAX
+        return self.m + linear + quadratic
+
+
+def family_templates(p_max_range: tuple[float, float] = P_MAX_RANGE) -> tuple[FamilyTemplate, ...]:
+    """The three families, fixed for all family scenarios (``M`` then ``P_max`` per family)."""
+    fixed = _templates("f")
+    out = []
+    for _ in range(3):
+        m = fixed.uniform(8, 20)
+        out.append(FamilyTemplate(m, fixed.uniform(*p_max_range)))
+    return tuple(out)
+
+
+def _family(seed: int, *, rho: float | None, ascending: bool) -> Case:
+    """Jobs of three model families at several (batch, seq) configs.
+
+    ``rho``: None = f_family (peak linear in tokens b*s); otherwise the misspecified
+    peak with a share ``rho`` of the activations in b*s**2, rounded up to 2 GiB blocks
+    after jitter. ``ascending``: the seed's submit times are given out in ascending order
+    of tokens. Families, configs, jitter, shapes and durations are the same in every
+    variant of a seed; durations come from their own stream.
+    """
+    rng = random.Random(seed)
+    durations = random.Random(f"durations:{seed}")
+    devices = _gpus(2)
+    families = family_templates()
+    drawn = []
+    for i in range(_FAMILY_JOBS):
+        f = rng.randrange(len(families))
+        batch, seq = rng.choice(BATCHES), rng.choice(SEQS)
+        jitter = rng.uniform(0.95, 1.05)
+        load_s, ramp_s, noise = rng.uniform(10, 30), rng.uniform(20, 60), rng.uniform(0.0, 0.02)
+        submit = round(rng.uniform(0, 1200))
+        large = families[f].linear_base(batch, seq) >= 30
+        duration = durations.uniform(900, 1800) if large else durations.uniform(300, 900)
+        drawn.append((i, f, batch, seq, jitter, load_s, ramp_s, noise, submit, duration))
+    submits = [d[8] for d in drawn]
+    if ascending:
+        order = sorted(range(len(drawn)), key=lambda i: (drawn[i][2] * drawn[i][3], i))
+        times = sorted(submits)
+        submits = [0] * len(drawn)
+        for t, i in zip(times, order, strict=True):
+            submits[i] = t
+    jobs = []
+    for (i, f, batch, seq, jitter, load_s, ramp_s, noise, _, duration), submit in zip(
+        drawn, submits, strict=True
+    ):
+        family = families[f]
+        if rho is None:
+            vram = family.linear_base(batch, seq) * jitter
+        else:
+            vram = math.ceil(family.base(batch, seq, rho) * jitter / _BLOCK_GIB) * _BLOCK_GIB
+        job = Job(
+            f"f{i:02d}",
+            {devices[i % 2].id: None},
+            fingerprint=(f"fam:{f}:b{batch}:s{seq}",),
+            metadata={"family": f"f{f}", "batch_size": str(batch), "seq_len": str(seq)},
+        )
+        workload = RampPlateau(
+            load_s=load_s,
+            ramp_s=ramp_s,
+            plateau=Resources(vram=vram),
+            duration_s=duration,
+            noise=noise,
+            checkpoint_every_s=120.0,
+        )
+        jobs.append(SimJob(job, workload, submit_at=submit))
+    name = "f_family" + ("" if rho is None else f"_misspec{round(rho * 100)}")
+    name += "_asc" if ascending else ""
+    params: dict[str, Any] = {"rho": rho, "ascending": ascending, "p_max_range": P_MAX_RANGE}
+    return Case(name, seed, Scenario(devices, tuple(jobs), seed=seed), _fifo(), 40_000, params)
+
+
+def max_family_peak(p_max_range: tuple[float, float] = P_MAX_RANGE) -> dict[str, float]:
+    """The largest possible single-job peak per variant kind (the standing constraint:
+    at most 0.95 x capacity): +5 % jitter, and 2 GiB rounding in the misspec variants."""
+    top = max(p_max_range) * 1.05
+    return {"f_family": top, "misspec": math.ceil(top / _BLOCK_GIB) * _BLOCK_GIB}
+
+
 def _fifo() -> OrderingPolicy:
     return FifoPolicy(strict=False)
 
@@ -235,7 +351,16 @@ _MAKERS: dict[str, Callable[[int], Case]] = {
     "d_over_declared": lambda seed: _hints(seed, under=False),
     "e_trainq": _trainq,
 }
+_FAMILY_MAKERS: dict[str, Callable[[int], Case]] = {
+    f"f_family{tag}{'_asc' if asc else ''}": (
+        lambda seed, rho=rho, asc=asc: _family(seed, rho=rho, ascending=asc)
+    )
+    for tag, rho in (("", None), ("_misspec50", 0.5), ("_misspec75", 0.75))
+    for asc in (False, True)
+}
+_MAKERS |= _FAMILY_MAKERS
 NAMES = tuple(_MAKERS)
+FAMILY_NAMES = tuple(_FAMILY_MAKERS)
 
 
 def make(name: str, seed: int, *, checkpoint_s: float | None = None) -> Case:
