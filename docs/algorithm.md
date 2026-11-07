@@ -48,6 +48,8 @@ When a `MarkStable` or `UpdateReservation` pushes a device's managed load above 
 
 A job that OOMed before it became stable retries alone: it holds the devices of its placement until no other managed job is active there. A device is held by at most one such job, the one with the oldest OOM. An isolation hold takes precedence over head-of-line holds.
 
+**Sibling hold.** While such a job has not become stable, the other jobs with the same level-0 fingerprint wait for it (`WaitingForSibling(job)`), on any device, until its isolation retry is STABLE or it ends. An OOM'd sibling with an older flag goes first, so two isolated siblings never wait for each other. Same principle as the retry itself: a lower bound from a death mid-ramp is not used to admit the same template before its peak has been measured. A job waiting for a sibling never closes a device under head-of-line blocking, so it cannot block the sibling's retry.
+
 ## Foreign usage
 
 `F` is what the device uses beyond the managed jobs' latest usage: other processes, the driver's own reservation. It is the maximum over the last `foreign_window_s`. Foreign usage blocks admission (`BlockedByForeignUsage`) but never triggers Rule V on its own.

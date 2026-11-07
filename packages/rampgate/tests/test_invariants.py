@@ -1,6 +1,6 @@
 """docs/invariants.md under hypothesis-generated scenarios run through the simulator.
 
-Checked here: I1-I7, I9, I10, I13, I15, I17-I19 (per tick), I11 (fact-event replay) and
+Checked here: I1-I7, I9, I10, I13, I15, I17-I21 (per tick), I11 (fact-event replay) and
 I11b (command idempotence). I12 is checked by the reducer state machine
 (the simulator never produces LOST); I14 by ``test_sim``; I8 belongs to L3.
 """
@@ -59,7 +59,12 @@ from rampgate import (
 )
 from rampgate import DeviceObserved as DeviceObs
 from rampgate.decide import managed_changes, managed_load
-from rampgate.explain import DeviceHeldFor, WaitingForIsolation, WaitingForWarmup
+from rampgate.explain import (
+    DeviceHeldFor,
+    WaitingForIsolation,
+    WaitingForSibling,
+    WaitingForWarmup,
+)
 from rampgate.model import ACTIVE_STATES as ACTIVE
 from rampgate.reducer import _room_at_oom
 from rampgate.sim import (
@@ -195,7 +200,8 @@ def check_i1(state: State, cfg: Config = CFG) -> None:
 def check_starts(
     tick: Tick, policy: OrderingPolicy, cfg: Config = CFG, *, history: bool = False
 ) -> None:
-    """I2, I3, I9, I10 (resume flag), I15, I17 and I19, replaying the decision on its snapshot.
+    """I2, I3, I9, I10 (resume flag), I15, I17, I19 and I21, replaying the decision on its
+    snapshot (the default admission: the isolation retry is on).
 
     ``history``: the run used a `HistoryEstimator`, so a sibling of a STABLE job
     (shared fingerprint key, same device) must start with an estimate (Rule H + P).
@@ -238,6 +244,16 @@ def check_starts(
                 if waiting:
                     holder = min(waiting, key=lambda o: o.isolate_seq or 0)
                     assert holder.id == rt.id, (rt.id, d, holder.id)
+            if rt.job.fingerprint and rt.job.fingerprint[0]:  # I21: sibling hold
+                for o in work.jobs.values():
+                    if (
+                        o.id != rt.id
+                        and o.state not in TERMINAL_STATES
+                        and o.isolate_seq is not None
+                        and o.job.fingerprint[:1] == rt.job.fingerprint[:1]
+                    ):
+                        older = rt.isolate_seq is not None and rt.isolate_seq < o.isolate_seq
+                        assert older, ("I21", rt.id, o.id)
             for d in action.placement:  # I17: an untrusted warming job holds d against any start
                 for o in work.jobs_on(d):
                     holds = o.state in (JobState.STARTING, JobState.WARMING) or (
@@ -376,7 +392,8 @@ def check_i20(tick: Tick) -> None:
     is started this tick, or waits for a reason that is not a scheduler hold. A hold
     (``DeviceHeldFor``) is fine when its chain ends in such a reason; a cycle is a
     mutual hold. ``WaitingForWarmup`` / ``WaitingForIsolation`` count only on a device
-    that has an active job."""
+    that has an active job. ``WaitingForSibling`` is a hold whose chain continues at the
+    sibling."""
     state = tick.snapshot.state
     if state.paused:
         return
@@ -393,6 +410,10 @@ def check_i20(tick: Tick) -> None:
         e = expl.get(job_id)
         assert e is not None, ("I20: unexplained", job_id)
         if isinstance(e, DeviceHeldFor):
+            if e.job_id in chain or e.job_id == job_id:
+                return False
+            return waits_legitimately(e.job_id, (*chain, job_id))
+        if isinstance(e, WaitingForSibling):
             if e.job_id in chain or e.job_id == job_id:
                 return False
             return waits_legitimately(e.job_id, (*chain, job_id))

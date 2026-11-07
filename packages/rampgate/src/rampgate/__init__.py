@@ -81,6 +81,7 @@ from rampgate.explain import (
     RejectedByAdmission,
     UnknownEstimateBlocked,
     WaitingForIsolation,
+    WaitingForSibling,
     WaitingForWarmup,
 )
 from rampgate.model import (
@@ -212,6 +213,7 @@ __all__ = [
     "UnsupportedSchema",
     "UpdateReservation",
     "WaitingForIsolation",
+    "WaitingForSibling",
     "WaitingForWarmup",
     "Warn",
     "WarnCleared",

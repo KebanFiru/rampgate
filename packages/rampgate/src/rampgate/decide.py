@@ -60,10 +60,12 @@ from rampgate.explain import (
     RejectedByAdmission,
     UnknownEstimateBlocked,
     WaitingForIsolation,
+    WaitingForSibling,
     WaitingForWarmup,
 )
 from rampgate.model import (
     ACTIVE_STATES,
+    TERMINAL_STATES,
     DeviceId,
     JobId,
     JobRuntime,
@@ -426,6 +428,36 @@ def _isolation_holders(state: State) -> dict[DeviceId, JobId]:
     return holders
 
 
+def _isolated_siblings(state: State) -> dict[str, list[tuple[int, JobId]]]:
+    """Per level-0 fingerprint key, the non-terminal jobs with the isolation flag,
+    oldest flag first (sibling hold, docs/algorithm.md)."""
+    out: dict[str, list[tuple[int, JobId]]] = {}
+    for rt in state.jobs.values():
+        if rt.isolate_seq is None or rt.state in TERMINAL_STATES or not rt.job.fingerprint:
+            continue
+        if rt.job.fingerprint[0]:
+            out.setdefault(rt.job.fingerprint[0], []).append((rt.isolate_seq, rt.id))
+    for flagged in out.values():
+        flagged.sort()
+    return out
+
+
+def _sibling_wait(
+    rt: JobRuntime, siblings: Mapping[str, list[tuple[int, JobId]]]
+) -> WaitingForSibling | None:
+    """A job waits while a sibling (same level-0 fingerprint) that OOMed before it was
+    stable has not measured its peak; an isolated job waits only for older flags."""
+    if not rt.job.fingerprint or not rt.job.fingerprint[0]:
+        return None
+    for seq, other in siblings.get(rt.job.fingerprint[0], ()):
+        if other == rt.id:
+            continue
+        if rt.isolate_seq is not None and rt.isolate_seq < seq:
+            return None
+        return WaitingForSibling(other)
+    return None
+
+
 def _isolation_wait(
     state: State, rt: JobRuntime, isolating: Mapping[DeviceId, JobId]
 ) -> Explanation | None:
@@ -459,6 +491,7 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
     blocking = bool(getattr(policy, "head_of_line_blocking", False))
     isolation = bool(getattr(admission, "isolation", False))
     isolating = _isolation_holders(tick.state) if isolation else {}
+    siblings = _isolated_siblings(tick.state) if isolation else {}
 
     for job_id in list(policy.candidates(tick.state, tick.now)):
         rt = tick.state.jobs.get(job_id)
@@ -473,6 +506,12 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
             tick.explanations[job_id] = DeviceHeldFor(d, held[d])
             for other in devices:
                 held.setdefault(other, rt.id)
+            continue
+
+        # A sibling hold never closes a device: it cannot block the sibling's retry.
+        sibling = _sibling_wait(rt, siblings) if isolation else None
+        if sibling is not None:
+            tick.explanations[job_id] = sibling
             continue
 
         waiting = _isolation_wait(tick.state, rt, isolating) if isolation else None

@@ -64,3 +64,38 @@ def test_development_seed_failure_before_freeze_2_has_no_oom_outside_first_conta
     scenario: str, seed: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     test_freeze_1_held_out_failure_has_no_oom_outside_first_contact(scenario, seed, monkeypatch)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "seed"),
+    [
+        ("f_family", 10),
+        ("f_family", 14),
+        ("f_family_asc", 19),
+        ("f_family_asc", 30),
+        ("f_family_misspec50", 10),
+        ("f_family_misspec50_asc", 11),
+        ("f_family_misspec75", 10),
+        ("f_family_misspec75", 14),
+        ("f_family_misspec75_asc", 11),
+    ],
+)
+def test_family_sibling_admitted_on_a_mid_ramp_bound_has_no_oom_outside_first_contact(
+    scenario: str, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Phase-3 development seeds (core-fix track, M1): a sibling of a job that OOMed
+    before it was stable was admitted on its lower bound and OOMed too. It now waits
+    for the sibling's isolation retry to measure the peak (sibling hold, I21)."""
+    monkeypatch.syspath_prepend(str(BENCHMARKS))
+    scenarios = importlib.import_module("scenarios")
+    case = scenarios.make(scenario, seed)
+    rep = run(
+        case.scenario,
+        STRATEGIES["Probation"],
+        policy=case.policy,
+        max_time=case.max_time,
+        **scenarios.SIM_KWARGS,
+    )
+    assert rep.oom_count == rep.first_contact_ooms
+    assert not rep.censored
+    sys.modules.pop("scenarios", None)

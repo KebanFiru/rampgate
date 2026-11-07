@@ -21,6 +21,7 @@ __all__ = [
     "RejectedByAdmission",
     "UnknownEstimateBlocked",
     "WaitingForIsolation",
+    "WaitingForSibling",
     "WaitingForWarmup",
 ]
 
@@ -107,6 +108,15 @@ class WaitingForIsolation:
 
 
 @dataclass(frozen=True, slots=True)
+class WaitingForSibling:
+    """A job with the same level-0 fingerprint, ``job_id``, OOMed before it was stable;
+    this job waits until that job's isolation retry has measured its peak (STABLE) or
+    the job has ended (docs/algorithm.md)."""
+
+    job_id: JobId
+
+
+@dataclass(frozen=True, slots=True)
 class AwaitingResume:
     """The job is PREEMPTED and waits for ``ResumeRequested``."""
 
@@ -123,4 +133,5 @@ Explanation: TypeAlias = (
     | RejectedByAdmission
     | AwaitingResume
     | WaitingForIsolation
+    | WaitingForSibling
 )

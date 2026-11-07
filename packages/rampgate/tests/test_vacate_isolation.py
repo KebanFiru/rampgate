@@ -18,12 +18,13 @@ from rampgate import (
     Stop,
     StopReason,
     WaitingForIsolation,
+    WaitingForSibling,
     decide,
     dump_state,
     load_state,
 )
 from rampgate.sim import STRATEGIES
-from rampgate_testkit import GPU, Driver
+from rampgate_testkit import GPU, GPU1, Driver, gpus
 
 # Rule S at once: the warming job becomes STABLE at the next decide.
 FAST = Config(min_warmup_s=0, stable_window_s=0, stable_min_steps=0)
@@ -171,6 +172,64 @@ def test_one_isolation_job_holds_a_device_the_oldest_requeue() -> None:
     dec = decide(Snapshot(d.state), 5.0, d.config, FifoPolicy(strict=False))
     assert dec.explanations["first"] == WaitingForIsolation(GPU)
     assert dec.explanations["second"] == DeviceHeldFor(GPU, "first")
+
+
+# -- sibling hold (I21) -------------------------------------------------------------------------
+
+
+def sibling_oomed(*, template: str = "tmpl") -> Driver:
+    """``j`` (fingerprint ``template``) OOMed before STABLE on gpu:0; gpu:1 is empty."""
+    d = Driver(devices=gpus(GPU, GPU1))
+    d.submit("j", fingerprint=(template,)).start("j").started("j").observe(1.0, "j", vram=20)
+    return d.room(vram=20).exited(ExitKind.OOM, "j")
+
+
+def starts(d: Driver, now: float = 5.0) -> list[str]:
+    dec = decide(Snapshot(d.state), now, d.config, FifoPolicy(strict=False))
+    return [a.job_id for a in dec.actions if isinstance(a, Start)]
+
+
+def test_a_sibling_waits_for_the_isolation_retry_to_measure_the_peak() -> None:
+    d = sibling_oomed()
+    d.submit("k", {GPU1: None}, fingerprint=("tmpl",))
+    d.submit("other", {GPU1: None}, fingerprint=("else",))
+    dec = decide(Snapshot(d.state), 5.0, d.config, FifoPolicy(strict=False))
+    # The empty gpu:1 is not closed by the hold: an unrelated job starts there.
+    assert [a.job_id for a in dec.actions if isinstance(a, Start)] == ["other"]
+    assert dec.explanations["k"] == WaitingForSibling("j")
+    d.foreign(150.0, vram=0)  # the decision above is not applied: "other" never ran
+    d.start("j").started("j").observe(2.0, "j", vram=30)
+    assert "k" not in starts(d)  # j's retry is still warming
+    d.stable("j")
+    assert d.rt("j").isolate_seq is None
+    assert starts(d, 200.0) == ["k"]
+
+
+def test_the_hold_ends_when_the_sibling_is_terminal() -> None:
+    d = sibling_oomed()
+    d.submit("k", {GPU1: None}, fingerprint=("tmpl",))
+    assert starts(d) == []
+    d(CancelRequested("j"))
+    assert d.rt("j").state is JobState.CANCELLED
+    assert starts(d) == ["k"]
+
+
+def test_isolated_siblings_go_oldest_first_and_never_wait_for_each_other() -> None:
+    d = sibling_oomed()
+    d.submit("k", {GPU1: None}, fingerprint=("tmpl",)).start("k").started("k")
+    d.observe(1.0, "k", GPU1, vram=20).room(device=GPU1, vram=20).exited(ExitKind.OOM, "k")
+    d.foreign(150.0, vram=0).foreign(150.0, device=GPU1, vram=0)
+    assert d.rt("j").isolate_seq < d.rt("k").isolate_seq  # type: ignore[operator]
+    dec = decide(Snapshot(d.state), 200.0, d.config, FifoPolicy(strict=False))
+    assert [a.job_id for a in dec.actions if isinstance(a, Start)] == ["j"]
+    assert dec.explanations["k"] == WaitingForSibling("j")
+
+
+def test_no_hold_across_templates_or_without_a_fingerprint() -> None:
+    d = sibling_oomed()
+    d.submit("k", {GPU1: None}, fingerprint=("other",))
+    d.submit("n", {GPU1: None})
+    assert starts(d) == ["k"]  # n then waits behind k's probation, not for a sibling
 
 
 def test_baselines_ignore_the_isolation_flag() -> None:
