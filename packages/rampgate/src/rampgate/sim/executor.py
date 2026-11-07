@@ -62,8 +62,11 @@ class _Proc:
     issued_at: float
     began: float | None = None
     stop: tuple[StopReason, float] | None = None
-    usage: Resources = field(default_factory=Resources)
-    grew_at: float = -math.inf
+    usage: Resources = field(default_factory=Resources)  # observed (noisy) usage
+    true_usage: Resources = field(default_factory=Resources)  # the workload's real demand
+    grew_at: float = -math.inf  # last time true usage increased
+    last_increase: Resources = field(default_factory=Resources)  # that increase
+    tick_increase: Resources = field(default_factory=Resources)  # increase in this tick
 
 
 class SimExecutor:
@@ -72,8 +75,14 @@ class SimExecutor:
     - ``Start``: the process reports ``JobStarted`` after ``start_delay_s``.
     - Every ``advance`` reports usage per device, the job's cumulative ``steps``
       and ``epoch`` counters, and device totals (including constant foreign load).
-    - OOM model: while a device's total usage exceeds its capacity, the job whose
-      usage grew most recently (ties: job id) is killed with ``OOM``.
+      Reported usage is the workload's true usage times the sample noise.
+    - OOM model (simulator v2, true demand vs observation noise): OOMs and victims
+      are decided by true usage; sample noise only affects what is reported. While
+      foreign load plus the true usage of a device's running processes exceeds its
+      capacity, the process whose true usage increased the most in this tick
+      (summed over the overflowing dimensions; ties: largest job id) is killed with
+      ``OOM``. If none increased in this tick, the one that increased most recently
+      (ties: the larger last increase, then job id).
     - A job whose progress reaches its workload duration exits ``SUCCESS``.
     - ``Stop(PREEMPT)``: the process saves a clean checkpoint and exits PREEMPTED
       after ``ckpt_save_s``, keeping all its progress. ``Stop(CANCEL)``: it exits
@@ -238,11 +247,16 @@ class SimExecutor:
                 if done:
                     events.append(self._end(proc, elapsed, ExitKind.SUCCESS, now))
                     continue
-                usage = workload.usage(elapsed)
+                true_usage = workload.usage(elapsed)
+                usage = true_usage
                 if workload.noise:
                     usage = usage.scale(max(0.0, 1 + workload.noise * self.rng.uniform(-1, 1)))
-                if usage.exceeds(proc.usage):
+                increase = true_usage.sub(proc.true_usage, clamp=True)
+                proc.tick_increase = increase
+                if not increase.is_zero:
                     proc.grew_at = now
+                    proc.last_increase = increase
+                proc.true_usage = true_usage
                 proc.usage = usage
 
         events.extend(self._oom(now))
@@ -260,7 +274,7 @@ class SimExecutor:
                 steps = None
             for d in proc.job.devices:
                 totals[d] = totals[d] + proc.usage
-                self.usage_s[d] = self.usage_s[d] + proc.usage.scale(dt)
+                self.usage_s[d] = self.usage_s[d] + proc.true_usage.scale(dt)
                 events.append(
                     JobObserved(
                         job_id, d, now, proc.usage, steps=steps, epoch=epoch, attempt=proc.attempt
@@ -278,7 +292,7 @@ class SimExecutor:
                 ]
                 total = self.foreign_at(d, now)
                 for p in running:
-                    total = total + p.usage
+                    total = total + p.true_usage
                 cap = self.devices[d].capacity
                 over = total.exceeds(cap)
                 for dim in over:
@@ -287,7 +301,7 @@ class SimExecutor:
                         self.max_overcommit[d] = max(self.max_overcommit[d], ratio)
                 if not over or not running:
                     break
-                victim = max(running, key=lambda p: (p.grew_at, p.job.id))
+                victim = _victim(running, over)
                 assert victim.began is not None
                 elapsed = now - victim.began
                 ckpt = self.workloads[victim.job.id].checkpoint_every_s
@@ -296,6 +310,18 @@ class SimExecutor:
                     self._end(victim, kept, ExitKind.OOM, now, oom_dims=tuple(over), device=d)
                 )
         return events
+
+
+def _amount(increase: Resources, dims: Sequence[str]) -> float:
+    return float(sum(increase[d] for d in dims))
+
+
+def _victim(running: Sequence[_Proc], over: Sequence[str]) -> _Proc:
+    """The process that made the allocation the device could not satisfy."""
+    growing = [p for p in running if _amount(p.tick_increase, over) > 0]
+    if growing:
+        return max(growing, key=lambda p: (_amount(p.tick_increase, over), p.job.id))
+    return max(running, key=lambda p: (p.grew_at, _amount(p.last_increase, over), p.job.id))
 
 
 def _epochs(workload: Workload, progress: float) -> int:

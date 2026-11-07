@@ -13,7 +13,7 @@ Each workload has `duration_s`, `steps_per_s`, `checkpoint_every_s`, `noise` and
 
 ## Model
 
-- **OOM:** when a device overflows, the job whose usage grew most recently is killed.
+- **OOM (simulator v2: true demand vs observation noise):** OOMs and victims are decided by each process's true usage; the sample `noise` only affects what rampgate observes. When foreign load plus the true usage of a device's processes exceeds its capacity, the process whose true usage increased the most in that tick (a real allocation) is killed; if none increased in that tick, the one that increased most recently. A process on its plateau never "grows" from noise, and noise alone never causes an OOM. Simulator v1 (freeze-1 and freeze-2 results) used the noisy samples for both.
 - **Preemption:** `Stop(PREEMPT)` saves a checkpoint for `ckpt_save_s`, then exits. No work is lost.
 - **Start-up:** `JobStarted` arrives `start_delay_s` after `Start`.
 - **Lost work:** an OOM rolls a job back to its last checkpoint.

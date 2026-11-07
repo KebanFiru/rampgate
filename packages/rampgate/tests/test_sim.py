@@ -6,6 +6,7 @@ from rampgate import (
     CancelRequested,
     Config,
     Device,
+    DeviceObserved,
     EstimateResult,
     ExitKind,
     FifoPolicy,
@@ -125,6 +126,82 @@ def test_executor_oom_kills_most_recent_grower() -> None:
     events = ex.advance(7.0)
     exits = [e for e in events if isinstance(e, JobExited)]
     assert exits == [JobExited("b", 1, ExitKind.OOM, 7.0, ("vram",))]
+
+
+# Simulator v2: OOMs and victims are decided by true usage; noise is only observed.
+
+
+def _start_all(ex: SimExecutor, *job_ids: str) -> None:
+    jobs = {j: Job(j, {GPU.id: None}) for j in job_ids}
+    ex.apply([Start(j, 1, (GPU.id,), False, {}, 0.0) for j in job_ids], 0.0, jobs)
+
+
+def test_noisy_plateau_job_is_never_the_victim_while_a_neighbour_ramps() -> None:
+    # "z" sits on its plateau with 5 % sample noise; "a" ramps past the room left.
+    # Under v1, a noise uptick plus the larger job id made "z" the victim.
+    for seed in range(20):
+        ex = SimExecutor(
+            [GPU],
+            {
+                "z": StepProfile(steps=((0, Resources(vram=60)),), duration_s=1000, noise=0.05),
+                "a": RampPlateau(
+                    load_s=1, ramp_s=50, plateau=Resources(vram=60), duration_s=1000, noise=0.05
+                ),
+            },
+            seed=seed,
+        )
+        _start_all(ex, "z", "a")
+        exits = [e for t in range(1, 80) for e in ex.advance(float(t)) if isinstance(e, JobExited)]
+        assert [(e.job_id, e.kind) for e in exits] == [("a", ExitKind.OOM)], seed
+
+
+def test_sample_noise_alone_never_causes_an_oom() -> None:
+    ex = SimExecutor(
+        [GPU],
+        {
+            j: StepProfile(steps=((0, Resources(vram=49.5)),), duration_s=1000, noise=0.05)
+            for j in ("a", "b")
+        },
+        seed=1,
+    )
+    _start_all(ex, "a", "b")
+    observed_over = 0
+    for t in range(1, 300):
+        events = ex.advance(float(t))
+        assert not any(isinstance(e, JobExited) for e in events)
+        observed_over += any(
+            isinstance(e, DeviceObserved) and e.used_total["vram"] > 100 for e in events
+        )
+    assert observed_over > 0  # the observed total does go over capacity
+    assert ex.stats().oom_count == 0
+    assert ex.stats().max_overcommit[GPU.id] == 0.0
+
+
+def test_oom_victim_is_the_larger_allocation_in_the_tick() -> None:
+    # Both grow in the same tick; "a" (+35) made the larger allocation, "b" (+10)
+    # has the larger job id.
+    ex = SimExecutor(
+        [GPU],
+        {
+            "a": _steps((0, 20), (5, 55), duration=1000),
+            "b": _steps((0, 40), (5, 50), duration=1000),
+        },
+    )
+    _start_all(ex, "a", "b")
+    exits = [e for t in range(1, 10) for e in ex.advance(float(t)) if isinstance(e, JobExited)]
+    assert [(e.job_id, e.kind) for e in exits] == [("a", ExitKind.OOM)]
+
+
+def test_oom_without_an_allocation_kills_the_most_recent_grower() -> None:
+    # Foreign load pushes the device over; nobody allocated in that tick.
+    ex = SimExecutor(
+        [GPU],
+        {"a": _steps((0, 30), duration=1000), "b": _steps((0, 10), (3, 30), duration=1000)},
+        foreign={GPU.id: ((0.0, Resources()), (8.0, Resources(vram=50)))},
+    )
+    _start_all(ex, "b", "a")
+    exits = [e for t in range(1, 12) for e in ex.advance(float(t)) if isinstance(e, JobExited)]
+    assert [(e.job_id, e.kind, e.t) for e in exits] == [("b", ExitKind.OOM, 8.0)]
 
 
 # -- simulate ----------------------------------------------------------------------------------
