@@ -99,3 +99,26 @@ def test_family_sibling_admitted_on_a_mid_ramp_bound_has_no_oom_outside_first_co
     assert rep.oom_count == rep.first_contact_ooms
     assert not rep.censored
     sys.modules.pop("scenarios", None)
+
+
+@pytest.mark.parametrize(
+    ("group", "scenario", "strategy", "seed"),
+    [
+        ("main", "b_mixed", "Probation", 10),
+        ("main", "f_family", "Probation", 19),
+        ("main", "f_family_misspec75_asc", "Probation", 12),
+        ("warm", "f_family_misspec75_asc", "Probation (warm)", 10),
+    ],
+)
+def test_sibling_hold_case_under_simulator_v2_has_no_oom_outside_first_contact(
+    group: str, scenario: str, strategy: str, seed: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Core-fix track, development seeds: under simulator v2 these runs have a
+    non-first-contact OOM without the sibling hold (I21) and none with it."""
+    monkeypatch.syspath_prepend(str(BENCHMARKS))
+    bench = importlib.import_module("run")  # benchmarks/run.py, as the benchmark runs it
+    row = bench.execute(bench.Task(group, scenario, strategy, seed, 15.0, None))
+    assert row["oom_count"] == row["first_contact_ooms"]
+    assert row["makespan"] is not None
+    for name in ("run", "scenarios"):
+        sys.modules.pop(name, None)
