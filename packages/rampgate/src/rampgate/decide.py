@@ -414,58 +414,98 @@ def _vacate(tick: _Tick) -> None:
             running.remove(victim)
 
 
-def _isolation_holders(state: State) -> dict[DeviceId, JobId]:
-    """Per device, the waiting isolation job with the oldest OOM requeue (docs/algorithm.md)."""
+def _isolation_holders(state: State, candidates: Iterable[JobId] = ()) -> dict[DeviceId, JobId]:
+    """Per device, the waiting isolation job: the oldest OOM requeue first, then the
+    sibling-hold measurement candidates by submit order (docs/algorithm.md)."""
     holders: dict[DeviceId, JobId] = {}
-    waiting = [
-        rt
-        for rt in state.jobs.values()
-        if rt.state is JobState.PENDING and rt.isolate_seq is not None
-    ]
-    for rt in sorted(waiting, key=lambda rt: rt.isolate_seq or 0):
+    waiting = sorted(
+        (
+            rt
+            for rt in state.jobs.values()
+            if rt.state is JobState.PENDING and rt.isolate_seq is not None
+        ),
+        key=lambda rt: rt.isolate_seq or 0,
+    )
+    waiting += sorted((state.jobs[j] for j in candidates), key=lambda rt: rt.submit_seq)
+    for rt in waiting:
         for d in rt.job.devices:
             holders.setdefault(d, rt.id)
     return holders
 
 
-def _isolated_siblings(state: State) -> dict[str, list[tuple[int, JobId]]]:
-    """Per level-0 fingerprint key, the non-terminal jobs with the isolation flag,
-    oldest flag first (sibling hold, docs/algorithm.md)."""
-    out: dict[str, list[tuple[int, JobId]]] = {}
-    for rt in state.jobs.values():
-        if rt.isolate_seq is None or rt.state in TERMINAL_STATES or not rt.job.fingerprint:
-            continue
-        if rt.job.fingerprint[0]:
-            out.setdefault(rt.job.fingerprint[0], []).append((rt.isolate_seq, rt.id))
-    for flagged in out.values():
-        flagged.sort()
-    return out
+@dataclass(frozen=True, slots=True)
+class SiblingHolds:
+    """The sibling hold of one tick (docs/algorithm.md): who waits for which sibling, and
+    the measurement candidates that run under the isolation rules."""
+
+    waits: Mapping[JobId, JobId] = field(default_factory=dict)
+    candidates: frozenset[JobId] = frozenset()
 
 
-def _sibling_wait(
-    rt: JobRuntime, siblings: Mapping[str, list[tuple[int, JobId]]]
-) -> WaitingForSibling | None:
-    """A job waits while a sibling (same level-0 fingerprint) that OOMed before it was
-    stable has not measured its peak; an isolated job waits only for older flags."""
-    if not rt.job.fingerprint or not rt.job.fingerprint[0]:
-        return None
-    for seq, other in siblings.get(rt.job.fingerprint[0], ()):
-        if other == rt.id:
+def _hold_applies(snapshot: Snapshot, rt: JobRuntime, flagged: Iterable[JobRuntime]) -> bool:
+    """``rt``'s template peak is not measured on some device, and a sibling died first
+    (a flagged sibling, or a level-0 lower bound)."""
+    devices = rt.job.devices
+    if all((rt.id, d) in snapshot.measured for d in devices):
+        return False
+    return any(o.id != rt.id for o in flagged) or any(
+        (rt.id, d) in snapshot.lower_bound for d in devices
+    )
+
+
+def sibling_holds(snapshot: Snapshot) -> SiblingHolds:
+    """The condition-based sibling hold: a PENDING job whose template's peak is not
+    measured yet, after a sibling died before its peak was measured, waits for (1) the
+    oldest flagged sibling, else (2) the oldest running sibling, else (3) the measurement
+    candidate (the earliest held job), which runs alone like an isolation retry."""
+    templates: dict[str, list[JobRuntime]] = {}
+    for rt in snapshot.state.jobs.values():
+        if rt.state in TERMINAL_STATES or not rt.job.fingerprint or not rt.job.fingerprint[0]:
             continue
-        if rt.isolate_seq is not None and rt.isolate_seq < seq:
-            return None
-        return WaitingForSibling(other)
-    return None
+        templates.setdefault(rt.job.fingerprint[0], []).append(rt)
+    waits: dict[JobId, JobId] = {}
+    candidates: set[JobId] = set()
+    for jobs in templates.values():
+        flagged = sorted(
+            (rt for rt in jobs if rt.isolate_seq is not None), key=lambda rt: rt.isolate_seq or 0
+        )
+        running = sorted(
+            (rt for rt in jobs if rt.state in ACTIVE_STATES),
+            key=lambda rt: (rt.admit_seq if rt.admit_seq is not None else -1, rt.id),
+        )
+        held = sorted(
+            (
+                rt
+                for rt in jobs
+                if rt.state is JobState.PENDING and _hold_applies(snapshot, rt, flagged)
+            ),
+            key=lambda rt: rt.submit_seq,
+        )
+        for rt in held:
+            if flagged:
+                if flagged[0].id != rt.id:  # the oldest flagged job is the isolation retry
+                    waits[rt.id] = flagged[0].id
+            elif running:
+                waits[rt.id] = running[0].id
+            elif rt is held[0]:  # the earliest held job measures the template, alone
+                candidates.add(rt.id)
+            else:
+                waits[rt.id] = held[0].id
+    return SiblingHolds(waits, frozenset(candidates))
 
 
 def _isolation_wait(
-    state: State, rt: JobRuntime, isolating: Mapping[DeviceId, JobId]
+    state: State,
+    rt: JobRuntime,
+    isolating: Mapping[DeviceId, JobId],
+    candidates: frozenset[JobId] = frozenset(),
 ) -> Explanation | None:
-    """Why an isolation retry, or a job on a device it holds, cannot start (docs/algorithm.md)."""
+    """Why an isolation retry or measurement candidate, or a job on a device it holds,
+    cannot start (docs/algorithm.md)."""
     taken = [d for d in rt.job.devices if isolating.get(d, rt.id) != rt.id]
     if taken:
         return DeviceHeldFor(taken[0], isolating[taken[0]])
-    if rt.isolate_seq is None:
+    if rt.isolate_seq is None and rt.id not in candidates:
         return None
     for d in rt.job.devices:
         if any(o.id != rt.id and o.state in ACTIVE_STATES for o in state.jobs_on(d)):
@@ -490,8 +530,8 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
     held: dict[DeviceId, JobId] = {}
     blocking = bool(getattr(policy, "head_of_line_blocking", False))
     isolation = bool(getattr(admission, "isolation", False))
-    isolating = _isolation_holders(tick.state) if isolation else {}
-    siblings = _isolated_siblings(tick.state) if isolation else {}
+    holds = sibling_holds(replace(tick.snapshot, state=tick.state)) if isolation else SiblingHolds()
+    isolating = _isolation_holders(tick.state, holds.candidates) if isolation else {}
 
     for job_id in list(policy.candidates(tick.state, tick.now)):
         rt = tick.state.jobs.get(job_id)
@@ -509,12 +549,13 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
             continue
 
         # A sibling hold never closes a device: it cannot block the sibling's retry.
-        sibling = _sibling_wait(rt, siblings) if isolation else None
-        if sibling is not None:
-            tick.explanations[job_id] = sibling
+        if job_id in holds.waits:
+            tick.explanations[job_id] = WaitingForSibling(holds.waits[job_id])
             continue
 
-        waiting = _isolation_wait(tick.state, rt, isolating) if isolation else None
+        waiting = (
+            _isolation_wait(tick.state, rt, isolating, holds.candidates) if isolation else None
+        )
         if waiting is not None:
             tick.explanations[job_id] = waiting
             if blocking:

@@ -66,6 +66,7 @@ from rampgate.explain import (
     WaitingForWarmup,
 )
 from rampgate.model import ACTIVE_STATES as ACTIVE
+from rampgate.model import JobRuntime
 from rampgate.reducer import _room_at_oom
 from rampgate.sim import (
     Command,
@@ -216,6 +217,7 @@ def check_starts(
                 order = list(policy.candidates(work, tick.now))
             assert action.placement == rt.job.devices  # I9
             assert action.resume == rt.has_run  # I10
+            measuring = check_i21(tick, work, rt)  # I21
             loads = device_loads(work, tick.now, cfg)
             for d in action.trusted:  # trusted only from the most specific level, no OOM yet
                 assert tick.snapshot.is_trusted(rt, d), (rt.id, d)
@@ -233,7 +235,7 @@ def check_starts(
                             o.id,
                         )
             for d in action.placement:  # I19: isolation retries start alone, holders are respected
-                if rt.isolate_seq is not None:
+                if rt.isolate_seq is not None or measuring:
                     others = [o.id for o in work.jobs_on(d) if o.id != rt.id and o.state in ACTIVE]
                     assert not others, (rt.id, d, others)
                 waiting = [
@@ -244,16 +246,6 @@ def check_starts(
                 if waiting:
                     holder = min(waiting, key=lambda o: o.isolate_seq or 0)
                     assert holder.id == rt.id, (rt.id, d, holder.id)
-            if rt.job.fingerprint and rt.job.fingerprint[0]:  # I21: sibling hold
-                for o in work.jobs.values():
-                    if (
-                        o.id != rt.id
-                        and o.state not in TERMINAL_STATES
-                        and o.isolate_seq is not None
-                        and o.job.fingerprint[:1] == rt.job.fingerprint[:1]
-                    ):
-                        older = rt.isolate_seq is not None and rt.isolate_seq < o.isolate_seq
-                        assert older, ("I21", rt.id, o.id)
             for d in action.placement:  # I17: an untrusted warming job holds d against any start
                 for o in work.jobs_on(d):
                     holds = o.state in (JobState.STARTING, JobState.WARMING) or (
@@ -279,14 +271,17 @@ def check_starts(
                 holds_isolation = {
                     d
                     for d in rt.job.placement
-                    if (
-                        waiting := [
-                            o
-                            for o in work.jobs_on(d)
-                            if o.state is JobState.PENDING and o.isolate_seq is not None
-                        ]
+                    if measuring
+                    or (
+                        (
+                            waiting := [
+                                o
+                                for o in work.jobs_on(d)
+                                if o.state is JobState.PENDING and o.isolate_seq is not None
+                            ]
+                        )
+                        and min(waiting, key=lambda o: o.isolate_seq or 0).id == rt.id
                     )
-                    and min(waiting, key=lambda o: o.isolate_seq or 0).id == rt.id
                 }
                 for earlier in order[: order.index(rt.id)]:
                     shared = set(work.jobs[earlier].job.placement) & set(rt.job.placement)
@@ -326,7 +321,7 @@ def check_i18(tick: Tick, cfg: Config = CFG) -> None:
 def check_purity(tick: Tick, policy: OrderingPolicy, cfg: Config = CFG) -> None:
     """I4 (determinism) and I5 (no duplicate Start/Stop right after applying a decision)."""
     assert decide(tick.snapshot, tick.now, cfg, policy) == replace(tick.decision, ignored_events=())
-    snapshot = Snapshot(tick.after, tick.snapshot.estimates, tick.snapshot.trusted)
+    snapshot = replace(tick.snapshot, state=tick.after)
     again = decide(snapshot, tick.now, cfg, policy)
     assert not [a for a in again.actions if isinstance(a, Start | Stop)]
 
@@ -378,6 +373,45 @@ def check_exits(prev: State, tick: Tick) -> None:
                     )
             capacity_fail = Fail(before.id, before.attempt, FailReason.EXCEEDS_DEVICE_CAPACITY)
             assert (capacity_fail in work.outbox) == whole_device
+
+
+def _held(snap: Snapshot, rt: JobRuntime, flagged_siblings: bool) -> bool:
+    """The sibling hold applies to ``rt`` (docs/invariants.md, I21)."""
+    devices = rt.job.devices
+    if all((rt.id, d) in snap.measured for d in devices):
+        return False
+    return flagged_siblings or any((rt.id, d) in snap.lower_bound for d in devices)
+
+
+def check_i21(tick: Tick, work: State, rt: JobRuntime) -> bool:
+    """I21 for a ``Start`` of ``rt`` (``work``: the state within the tick). Returns True when
+    ``rt`` starts as its template's measurement candidate (then I19 applies to it)."""
+    if not rt.job.fingerprint or not rt.job.fingerprint[0]:
+        return False
+    snap = tick.snapshot
+    siblings = [
+        o
+        for o in work.jobs.values()
+        if o.id != rt.id
+        and o.state not in TERMINAL_STATES
+        and o.job.fingerprint[:1] == rt.job.fingerprint[:1]
+    ]
+    flagged = [o for o in siblings if o.isolate_seq is not None]
+    if not _held(snap, rt, bool(flagged)):
+        return False
+    if flagged or rt.isolate_seq is not None:  # only the oldest flagged job (the retry) starts
+        assert rt.isolate_seq is not None, ("I21: flagged sibling", rt.id, [o.id for o in flagged])
+        assert all(rt.isolate_seq < (o.isolate_seq or 0) for o in flagged), ("I21", rt.id)
+        return False
+    running = [o.id for o in siblings if o.state in ACTIVE]
+    assert not running, ("I21: running sibling", rt.id, running)
+    earlier = [
+        o.id
+        for o in siblings
+        if o.state is JobState.PENDING and o.submit_seq < rt.submit_seq and _held(snap, o, False)
+    ]
+    assert not earlier, ("I21: earlier held sibling", rt.id, earlier)
+    return True
 
 
 def check_explained(tick: Tick) -> None:

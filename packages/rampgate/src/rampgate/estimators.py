@@ -362,6 +362,8 @@ def resolve_estimates(state: State, estimator: Estimator, config: Config | None 
     estimates: dict[JobId, Mapping[DeviceId, Resources | None]] = {}
     trusted: set[tuple[JobId, DeviceId]] = set()
     observations: dict[tuple[JobId, DeviceId], int] = {}
+    measured: set[tuple[JobId, DeviceId]] = set()
+    lower_bound: set[tuple[JobId, DeviceId]] = set()
     for rt in sorted(state.jobs.values(), key=lambda rt: rt.submit_seq):
         if rt.state in TERMINAL_STATES:
             continue
@@ -377,10 +379,21 @@ def resolve_estimates(state: State, estimator: Estimator, config: Config | None 
                 if result.trusted:
                     trusted.add((rt.id, d))
                     observations[(rt.id, d)] = result.observations
+                if result.level == 0 and result.complete:
+                    measured.add((rt.id, d))
+                if result.level == 0 and result.lower_bound_dims:
+                    lower_bound.add((rt.id, d))
             else:
                 per_device[d] = result
         estimates[rt.id] = frozen_map(per_device)
-    return Snapshot(state, frozen_map(estimates), frozenset(trusted), frozen_map(observations))
+    return Snapshot(
+        state,
+        frozen_map(estimates),
+        frozenset(trusted),
+        frozen_map(observations),
+        frozenset(measured),
+        frozenset(lower_bound),
+    )
 
 
 def _grow(value: Resources, dims: frozenset[str], capacity: Resources, growth: float) -> Resources:

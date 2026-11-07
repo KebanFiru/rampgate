@@ -2,6 +2,8 @@
 
 from typing import Any
 
+import pytest
+
 from rampgate import (
     CancelRequested,
     Config,
@@ -13,6 +15,7 @@ from rampgate import (
     Requeue,
     RequeueReason,
     Resources,
+    ResumeRequested,
     Snapshot,
     Start,
     Stop,
@@ -184,34 +187,90 @@ def sibling_oomed(*, template: str = "tmpl") -> Driver:
     return d.room(vram=20).exited(ExitKind.OOM, "j")
 
 
-def starts(d: Driver, now: float = 5.0) -> list[str]:
-    dec = decide(Snapshot(d.state), now, d.config, FifoPolicy(strict=False))
-    return [a.job_id for a in dec.actions if isinstance(a, Start)]
+def facts(d: Driver, *, measured: tuple[str, ...] = (), lower: tuple[str, ...] = ()) -> Snapshot:
+    """A snapshot whose estimator answers are complete (``measured``) or a level-0 lower
+    bound (``lower``) for the given jobs, on all their devices."""
+
+    def on(jobs: tuple[str, ...]) -> frozenset[tuple[str, str]]:
+        return frozenset((j, dv) for j in jobs for dv in d.rt(j).job.devices)
+
+    return Snapshot(d.state, measured=on(measured), lower_bound=on(lower))
 
 
-def test_a_sibling_waits_for_the_isolation_retry_to_measure_the_peak() -> None:
+def decide_at(d: Driver, now: float = 5.0, **kw: tuple[str, ...]) -> Any:
+    return decide(facts(d, **kw), now, d.config, FifoPolicy(strict=False))
+
+
+def starts(d: Driver, now: float = 5.0, **kw: tuple[str, ...]) -> list[str]:
+    return [a.job_id for a in decide_at(d, now, **kw).actions if isinstance(a, Start)]
+
+
+def test_a_sibling_waits_until_the_measured_peak_reaches_the_estimator() -> None:
     d = sibling_oomed()
     d.submit("k", {GPU1: None}, fingerprint=("tmpl",))
     d.submit("other", {GPU1: None}, fingerprint=("else",))
-    dec = decide(Snapshot(d.state), 5.0, d.config, FifoPolicy(strict=False))
+    dec = decide_at(d, lower=("k",))
     # The empty gpu:1 is not closed by the hold: an unrelated job starts there.
     assert [a.job_id for a in dec.actions if isinstance(a, Start)] == ["other"]
     assert dec.explanations["k"] == WaitingForSibling("j")
     d.foreign(150.0, vram=0)  # the decision above is not applied: "other" never ran
     d.start("j").started("j").observe(2.0, "j", vram=30)
-    assert "k" not in starts(d)  # j's retry is still warming
+    assert "k" not in starts(d, lower=("k",))  # j's retry is still warming
     d.stable("j")
     assert d.rt("j").isolate_seq is None
-    assert starts(d, 200.0) == ["k"]
+    # (f_family_misspec50_asc, 12): j is STABLE but its running record has not reached the
+    # estimator, which still answers with the lower bound: k keeps waiting for j.
+    dec = decide_at(d, 200.0, lower=("k",))
+    assert "k" not in [a.job_id for a in dec.actions if isinstance(a, Start)]
+    assert dec.explanations["k"] == WaitingForSibling("j")
+    assert starts(d, 201.0, measured=("k",)) == ["k"]  # the complete record is there
 
 
-def test_the_hold_ends_when_the_sibling_is_terminal() -> None:
+@pytest.mark.parametrize("end", ["cancel", "failure"])
+def test_a_retry_that_ends_without_a_record_hands_the_measurement_to_the_earliest_sibling(
+    end: str,
+) -> None:
+    d = sibling_oomed()
+    d.submit("k1", {GPU1: None}, fingerprint=("tmpl",))
+    d.submit("k2", {GPU1: None}, fingerprint=("tmpl",))
+    d.submit("busy", {GPU1: None}).start("busy").started("busy")
+    d.observe(1.0, "busy", GPU1, vram=10).stable("busy")
+    d.submit("late", {GPU1: None})
+    if end == "cancel":
+        d(CancelRequested("j"))
+        assert d.rt("j").state is JobState.CANCELLED
+    else:
+        d.foreign(150.0, vram=0).start("j").started("j").exited(ExitKind.FAILURE, "j")
+        assert d.rt("j").state is JobState.FAILED
+    held = ("k1", "k2")
+    dec = decide_at(d, 200.0, lower=held)
+    assert [a.job_id for a in dec.actions if isinstance(a, Start)] == []
+    # k1 measures the template alone: it waits for gpu:1 to empty and holds it.
+    assert dec.explanations["k1"] == WaitingForIsolation(GPU1)
+    assert dec.explanations["k2"] == WaitingForSibling("k1")
+    assert dec.explanations["late"] == DeviceHeldFor(GPU1, "k1")
+    d.exited(ExitKind.SUCCESS, "busy")
+    assert starts(d, 300.0, lower=held) == ["k1"]
+    d.start("k1").started("k1")
+    assert starts(d, 301.0, lower=held) == []  # k2 waits for the running k1
+    # Without a lower bound (the retry died unobserved) there is no hold: Rule P applies.
+    assert not isinstance(decide_at(d, 301.0).explanations.get("k2"), WaitingForSibling)
+
+
+def test_a_preempted_retry_keeps_the_hold_and_measures_on_resume() -> None:
     d = sibling_oomed()
     d.submit("k", {GPU1: None}, fingerprint=("tmpl",))
-    assert starts(d) == []
-    d(CancelRequested("j"))
-    assert d.rt("j").state is JobState.CANCELLED
-    assert starts(d) == ["k"]
+    d.foreign(150.0, vram=0).start("j").started("j").observe(151.0, "j", vram=25)
+    d.stop(StopReason.PREEMPT, "j").exited(ExitKind.PREEMPTED, "j")
+    assert d.rt("j").state is JobState.PREEMPTED
+    assert d.rt("j").isolate_seq is not None
+    dec = decide_at(d, 200.0, lower=("k",))
+    assert dec.explanations["k"] == WaitingForSibling("j")
+    d(ResumeRequested("j"))
+    assert starts(d, 201.0, lower=("k",)) == ["j"]  # the retry, alone; k still waits
+    d.start("j").started("j").observe(202.0, "j", vram=30).stable("j")
+    assert starts(d, 210.0, lower=("k",)) == []
+    assert starts(d, 211.0, measured=("k",)) == ["k"]
 
 
 def test_isolated_siblings_go_oldest_first_and_never_wait_for_each_other() -> None:
@@ -220,7 +279,7 @@ def test_isolated_siblings_go_oldest_first_and_never_wait_for_each_other() -> No
     d.observe(1.0, "k", GPU1, vram=20).room(device=GPU1, vram=20).exited(ExitKind.OOM, "k")
     d.foreign(150.0, vram=0).foreign(150.0, device=GPU1, vram=0)
     assert d.rt("j").isolate_seq < d.rt("k").isolate_seq  # type: ignore[operator]
-    dec = decide(Snapshot(d.state), 200.0, d.config, FifoPolicy(strict=False))
+    dec = decide_at(d, 200.0, lower=("j", "k"))
     assert [a.job_id for a in dec.actions if isinstance(a, Start)] == ["j"]
     assert dec.explanations["k"] == WaitingForSibling("j")
 

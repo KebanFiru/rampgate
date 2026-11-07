@@ -69,7 +69,7 @@ Every action has a deterministic `action_id`, so applying it twice is detectable
 - `InsufficientResources(device, dim, need, available)`.
 - `BlockedByForeignUsage`: memory used by processes rampgate does not manage.
 - `DeviceHeldFor(device, job)`: an earlier job in the queue, or an isolation retry, holds the device.
-- `WaitingForSibling(job)`: a job with the same template OOMed before it was stable; this one waits until that job's retry has measured the peak.
+- `WaitingForSibling(job)`: a job with the same template died before its peak was measured; this one waits until the measured peak reaches the estimator (`job` is the sibling whose run will measure it).
 
 ## Warnings
 

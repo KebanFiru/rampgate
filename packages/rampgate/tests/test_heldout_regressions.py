@@ -108,6 +108,9 @@ def test_family_sibling_admitted_on_a_mid_ramp_bound_has_no_oom_outside_first_co
         ("main", "f_family", "Probation", 19),
         ("main", "f_family_misspec75_asc", "Probation", 12),
         ("warm", "f_family_misspec75_asc", "Probation (warm)", 10),
+        # The hold ended at the retry's MarkStable, before its running record reached the
+        # estimator; the condition-based hold waits for the complete record.
+        ("main", "f_family_misspec50_asc", "Probation", 12),
     ],
 )
 def test_sibling_hold_case_under_simulator_v2_has_no_oom_outside_first_contact(

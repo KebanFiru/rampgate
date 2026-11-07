@@ -342,6 +342,10 @@ class Snapshot:
     trusted: frozenset[tuple[JobId, DeviceId]] = frozenset()
     # Complete observations behind a trusted estimate (rule A, docs/algorithm.md); missing = 0.
     observations: Mapping[tuple[JobId, DeviceId], int] = field(default_factory=frozen_map)
+    # Sibling hold (docs/algorithm.md): the estimator's level-0 answer is complete (the
+    # template's peak is measured) / is a lower bound (a job of the template died first).
+    measured: frozenset[tuple[JobId, DeviceId]] = frozenset()
+    lower_bound: frozenset[tuple[JobId, DeviceId]] = frozenset()
 
     def is_trusted(self, rt: JobRuntime, device_id: DeviceId) -> bool:
         """Rule A: the estimator answered from the most specific fingerprint level and the
