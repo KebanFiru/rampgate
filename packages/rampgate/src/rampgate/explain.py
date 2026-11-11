@@ -20,6 +20,7 @@ __all__ = [
     "InsufficientResources",
     "RejectedByAdmission",
     "UnknownEstimateBlocked",
+    "WaitingForExclusiveDevice",
     "WaitingForIsolation",
     "WaitingForSibling",
     "WaitingForWarmup",
@@ -108,6 +109,15 @@ class WaitingForIsolation:
 
 
 @dataclass(frozen=True, slots=True)
+class WaitingForExclusiveDevice:
+    """A trusted job whose charge is capped on ``device_id`` (``E * m + q > C - F``, so it needs
+    the device to itself) waits for the other managed jobs there to finish
+    (docs/algorithm.md). An explanation only, not a warning."""
+
+    device_id: DeviceId
+
+
+@dataclass(frozen=True, slots=True)
 class WaitingForSibling:
     """A job with the same level-0 fingerprint, ``job_id``, OOMed before it was stable;
     this job waits until that job's isolation retry has measured its peak (STABLE) or
@@ -133,5 +143,6 @@ Explanation: TypeAlias = (
     | RejectedByAdmission
     | AwaitingResume
     | WaitingForIsolation
+    | WaitingForExclusiveDevice
     | WaitingForSibling
 )

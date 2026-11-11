@@ -11,12 +11,15 @@ replayed here, never re-reported as held-out results.
 from __future__ import annotations
 
 import importlib
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
-from rampgate.sim import STRATEGIES, run
+from rampgate import HistoryEstimator, InMemoryHistoryStore, JobState, Start, reduce
+from rampgate.sim import STRATEGIES, run, simulate
 
 BENCHMARKS = Path(__file__).resolve().parents[3] / "benchmarks"
 
@@ -125,3 +128,69 @@ def test_sibling_hold_case_under_simulator_v2_has_no_oom_outside_first_contact(
     assert row["makespan"] is not None
     for name in ("run", "scenarios"):
         sys.modules.pop(name, None)
+
+
+def _warm_trace(scenario: str, seed: int, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The trace of a `Probation (warm)` benchmark run (as ``benchmarks/run.py`` builds it:
+    the store is filled by an independent run of seed + 10 000, 15 s start delay)."""
+    monkeypatch.syspath_prepend(str(BENCHMARKS))
+    scenarios = importlib.import_module("scenarios")
+    strategy = STRATEGIES["Probation (warm)"]
+    case = scenarios.make(scenario, seed)
+    sim = {**scenarios.SIM_KWARGS, "start_delay_s": 15.0, "max_time": case.max_time}
+    warmup = scenarios.make(scenario, seed + 10_000)
+    filled = InMemoryHistoryStore()
+    run(warmup.scenario, strategy, policy=warmup.policy, history_store=filled, **sim)
+    store = InMemoryHistoryStore.from_json(json.loads(json.dumps(filled.to_json())))
+    trace = simulate(
+        case.scenario,
+        case.policy,
+        config=strategy.config,
+        estimator=HistoryEstimator(store),
+        admission=strategy.admission,
+        **sim,
+    )
+    sys.modules.pop("scenarios", None)
+    return trace
+
+
+def _starts_next_to(trace: Any, late: str, early: str, device: str) -> bool:
+    """Did ``late`` start on ``device`` while ``early`` was STARTING/WARMING there (judged on
+    the state within the tick, so a start in the same tick counts)?"""
+    for tick in trace.ticks:
+        work = tick.snapshot.state
+        for action in tick.decision.actions:
+            if isinstance(action, Start) and action.job_id == late:
+                other = work.jobs[early]
+                if device in other.job.devices and other.state in (
+                    JobState.STARTING,
+                    JobState.WARMING,
+                ):
+                    return True
+            work = reduce(work, action, STRATEGIES["Probation (warm)"].config)
+    return False
+
+
+@pytest.mark.parametrize(
+    ("scenario", "seed", "late", "early", "device"),
+    [
+        # t = 4454 on the old code: f16 and f08 admitted in one tick, f08 on a raw 37.05 <= 37.39
+        # although f16 was charged 37.05 * safety_margin (one observation); true sum 79.80 of 80.
+        ("f_family", 34, "f08", "f16", "gpu:0"),
+        # t = 4196 on the old code (E = 36.14, two observations).
+        ("f_family_misspec75_asc", 49, "f05", "f03", "gpu:1"),
+    ],
+)
+def test_a_trusted_candidate_is_admitted_with_its_charge_not_its_raw_estimate(
+    scenario: str,
+    seed: int,
+    *,
+    late: str,
+    early: str,
+    device: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Core-fix round 2 (A), `Probation (warm)`: the last job admitted onto a device was
+    compared by its raw estimate while every earlier one was charged ``E * margin``."""
+    trace = _warm_trace(scenario, seed, monkeypatch)
+    assert not _starts_next_to(trace, late, early, device)

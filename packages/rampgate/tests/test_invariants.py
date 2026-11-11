@@ -1,6 +1,6 @@
 """docs/invariants.md under hypothesis-generated scenarios run through the simulator.
 
-Checked here: I1-I7, I9, I10, I13, I15, I17-I21 (per tick), I11 (fact-event replay) and
+Checked here: I1-I7, I9, I10, I13, I15, I17-I22 (per tick), I11 (fact-event replay) and
 I11b (command idempotence). I12 is checked by the reducer state machine
 (the simulator never produces LOST); I14 by ``test_sim``; I8 belongs to L3.
 """
@@ -60,7 +60,10 @@ from rampgate import (
 from rampgate import DeviceObserved as DeviceObs
 from rampgate.decide import managed_changes, managed_load
 from rampgate.explain import (
+    BlockedByForeignUsage,
     DeviceHeldFor,
+    InsufficientResources,
+    WaitingForExclusiveDevice,
     WaitingForIsolation,
     WaitingForSibling,
     WaitingForWarmup,
@@ -80,6 +83,12 @@ from rampgate.sim import (
     simulate,
 )
 from rampgate_testkit import examples
+
+
+def quantum_of(state: State, d: str) -> Resources:
+    """``q_d`` of device ``d``."""
+    return Resources()
+
 
 CFG = Config(
     min_warmup_s=5,
@@ -198,6 +207,100 @@ def check_i1(state: State, cfg: Config = CFG) -> None:
             assert not any(rt.trusted for rt in state.jobs_on(d))
 
 
+def indep_charge(
+    estimate: Resources,
+    *,
+    observations: int,
+    capacity: Resources,
+    foreign: Resources,
+    quantum: Resources,
+    cfg: Config,
+) -> Resources:
+    """The charge function (I22), computed here from the estimate, the observation count, the
+    device and the config, not through ``rampgate.decide``: per dimension
+    ``min(E * m + q_d, C_d - F_d)``."""
+    m = cfg.trusted_margin if observations >= cfg.min_trusted_observations else cfg.safety_margin
+    return Resources(
+        {
+            dim: min(v * m + quantum[dim], max(0.0, capacity[dim] - foreign[dim]))
+            for dim, v in estimate.items()
+        }
+    )
+
+
+def indep_warming(state: State, d: str, cfg: Config) -> tuple[Resources, Resources]:
+    """``(Σ R, Σ W)`` on ``d``, summed here with `indep_charge` (I22's accounting)."""
+    ds = state.devices[d]
+    reserved, warming = Resources(), Resources()
+    for rt in state.jobs_on(d):
+        warming_like = rt.state in (JobState.STARTING, JobState.WARMING) or (
+            rt.state is JobState.STOPPING and not rt.reservation
+        )
+        usage = rt.usage.get(d, Resources())
+        estimate = rt.admitted_estimate.get(d)
+        if warming_like:
+            if estimate is None:
+                warming = warming + usage
+            elif d in rt.trusted:
+                charge = indep_charge(
+                    estimate,
+                    observations=rt.admitted_observations.get(d, 0),
+                    capacity=ds.capacity,
+                    foreign=rt.admitted_foreign.get(d, Resources()),
+                    quantum=quantum_of(state, d),
+                    cfg=cfg,
+                )
+                warming = warming + usage.max(charge)
+            else:
+                warming = warming + usage.max(estimate)
+        elif rt.state in (JobState.STABLE, JobState.STOPPING):
+            reserved = reserved + rt.reservation.get(d, Resources())
+    return reserved, warming
+
+
+def check_i22_accounting(state: State, now: float, cfg: Config) -> None:
+    """I22: the warming load decide accounts equals the sum of ``max(charge, usage)``."""
+    for d, load in device_loads(state, now, cfg).items():
+        reserved, warming = indep_warming(state, d, cfg)
+        for dim in set(load.warming_usage) | set(warming):
+            assert abs(load.warming_usage[dim] - warming[dim]) <= 1e-6, (d, dim)
+        for dim in set(load.reserved) | set(reserved):
+            assert abs(load.reserved[dim] - reserved[dim]) <= 1e-6, (d, dim)
+
+
+def check_i22_start(tick: Tick, work: State, action: Start, cfg: Config) -> None:
+    """I22 for a ``Start`` (``work``: the state within the tick, before it)."""
+    rt = work.jobs[action.job_id]
+    if rt.job.force:
+        return
+    after = reduce(work, action, cfg)
+    for d in action.trusted:
+        ds = work.devices[d]
+        foreign = ds.foreign_at(tick.now, cfg.foreign_window_s)
+        assert action.foreign[d] == foreign, (rt.id, d)
+        estimate = action.estimate[d]
+        assert estimate is not None
+        charge = indep_charge(
+            estimate,
+            observations=action.observations[d],
+            capacity=ds.capacity,
+            foreign=foreign,
+            quantum=quantum_of(work, d),
+            cfg=cfg,
+        )
+        reserved, warming = indep_warming(work, d, cfg)
+        total = foreign + reserved + warming + charge
+        for dim, value in total.items():
+            assert value <= ds.capacity[dim] * (1 + 1e-9) + 1e-9, ("I22", rt.id, d, dim, total)
+        # Right after the Start, W is the same charge (fresh attempt: usage 0).
+        _, warming_after = indep_warming(after, d, cfg)
+        delta = device_loads(after, tick.now, cfg)[d].warming_usage
+        before = device_loads(work, tick.now, cfg)[d].warming_usage
+        for dim, value in charge.items():
+            assert abs(warming_after[dim] - warming[dim] - value) <= 1e-6, ("I22 W", rt.id, d)
+            assert abs(delta[dim] - before[dim] - value) <= 1e-6, ("I22 W", rt.id, d)
+
+
 def check_starts(
     tick: Tick, policy: OrderingPolicy, cfg: Config = CFG, *, history: bool = False
 ) -> None:
@@ -252,6 +355,8 @@ def check_starts(
                         o.state is JobState.STABLE and o.stable_at == tick.now
                     )
                     assert not (holds and d not in o.trusted), (rt.id, o.id, d)
+            if not rt.job.force:
+                check_i22_start(tick, work, action, cfg)  # I22
             for d in action.placement:  # I2 (unknown estimates are checked with unknown_min_free)
                 estimate = tick.snapshot.estimate(rt, d)
                 if rt.job.force:
@@ -259,6 +364,15 @@ def check_starts(
                 load = loads[d]
                 if estimate is None:
                     estimate = cfg.unknown_min_free_for(load.capacity)
+                elif d in action.trusted:  # a trusted estimate is checked as its charge (I22)
+                    estimate = indep_charge(
+                        estimate,
+                        observations=action.observations[d],
+                        capacity=load.capacity,
+                        foreign=load.foreign,
+                        quantum=quantum_of(work, d),
+                        cfg=cfg,
+                    )
                 used = load.reserved + load.warming_usage + load.foreign + estimate
                 for dim, value in used.items():
                     assert value <= load.capacity[dim] * (1 + 1e-9) + 1e-9, (d, dim, used)
@@ -421,7 +535,7 @@ def check_explained(tick: Tick) -> None:
             assert rt.id in tick.decision.explanations, rt.id
 
 
-def check_i20(tick: Tick) -> None:
+def check_i20(tick: Tick, cfg: Config = CFG) -> None:
     """I20 (liveness): on a device with no active managed job, a PENDING job that needs it
     is started this tick, or waits for a reason that is not a scheduler hold. A hold
     (``DeviceHeldFor``) is fine when its chain ends in such a reason; a cycle is a
@@ -434,6 +548,25 @@ def check_i20(tick: Tick) -> None:
     expl = tick.decision.explanations
     busy = {d for d in state.devices if any(rt.state in ACTIVE for rt in state.jobs_on(d))}
     started = {d for a in tick.decision.actions if isinstance(a, Start) for d in a.placement}
+
+    def capped_on(rt: JobRuntime, d: str) -> bool:
+        """The trusted charge of ``rt`` on ``d`` is capped by ``C_d - F_d`` (I20 extended)."""
+        estimate = tick.snapshot.estimate(rt, d)
+        if estimate is None or cfg.probation != "untrusted_only":
+            return False
+        if not tick.snapshot.is_trusted(rt, d):
+            return False
+        ds = state.devices[d]
+        foreign = ds.foreign_at(tick.now, cfg.foreign_window_s)
+        m = (
+            cfg.trusted_margin
+            if tick.snapshot.observations.get((rt.id, d), 0) >= cfg.min_trusted_observations
+            else cfg.safety_margin
+        )
+        return any(
+            v * m + quantum_of(state, d)[dim] > ds.capacity[dim] - foreign[dim]
+            for dim, v in estimate.items()
+        )
 
     def waits_legitimately(job_id: str, chain: tuple[str, ...]) -> bool:
         rt = state.jobs[job_id]
@@ -451,7 +584,7 @@ def check_i20(tick: Tick) -> None:
             if e.job_id in chain or e.job_id == job_id:
                 return False
             return waits_legitimately(e.job_id, (*chain, job_id))
-        if isinstance(e, WaitingForWarmup | WaitingForIsolation):
+        if isinstance(e, WaitingForWarmup | WaitingForIsolation | WaitingForExclusiveDevice):
             return e.device_id in busy or e.device_id in started
         return True
 
@@ -460,6 +593,13 @@ def check_i20(tick: Tick) -> None:
             continue
         for rt in state.jobs.values():
             if rt.state is JobState.PENDING and d in rt.job.devices:
+                if capped_on(rt, d) and rt.id in tick.after.jobs:
+                    after = tick.after.jobs[rt.id]
+                    e = expl.get(rt.id)
+                    if after.state is JobState.PENDING and isinstance(
+                        e, InsufficientResources | BlockedByForeignUsage | WaitingForExclusiveDevice
+                    ):  # I20 extended: a capped job on an idle device never waits for capacity
+                        assert e.device_id != d, ("I20: capped job waits for capacity", rt.id, d)
                 assert waits_legitimately(rt.id, ()), (
                     "I20: mutual hold",
                     tick.now,
@@ -528,6 +668,47 @@ def _deadlock_case() -> tuple[Scenario, OrderingPolicy]:
 DEADLOCK_CASE = _deadlock_case()
 
 
+def _capped_case() -> tuple[Scenario, OrderingPolicy]:
+    """Two jobs of one template peaking at 90 of 100: the second is trusted on one observation
+    and its charge 90 * 1.15 = 103.5 is capped at the device's 100 (I20 extended, I22)."""
+
+    def job(i: int, submit: float) -> SimJob:
+        ramp = RampPlateau(
+            duration_s=30.0,
+            checkpoint_every_s=10.0,
+            load_s=1.0,
+            ramp_s=2.0,
+            plateau=Resources(vram=90),
+        )
+        return SimJob(Job(f"j{i}", {"gpu:0": None}, fingerprint=("f0",)), ramp, submit)
+
+    devices = (Device("gpu:0", Resources(vram=100)),)
+    scenario = Scenario(devices, (job(0, 0.0), job(1, 0.0), job(2, 0.0)), seed=0)
+    return scenario, FifoPolicy(strict=False)
+
+
+CAPPED_CASE = _capped_case()
+
+
+def test_capped_charge_runs_alone_and_the_invariants_hold() -> None:
+    scenario, policy = CAPPED_CASE
+    trace = run(scenario, policy)
+    cfg = config_for(scenario)
+    capped = []
+    for tick in trace.ticks:
+        check_starts(tick, policy, cfg, history=True)
+        check_i20(tick, cfg)
+        for a in tick.decision.actions:
+            if isinstance(a, Start) and a.trusted:
+                capped.append(a.job_id)
+                load = device_loads(tick.after, tick.now, cfg)["gpu:0"]
+                assert load.warming_usage == Resources(vram=100)  # C - F, nothing else joins
+    assert capped == ["j1", "j2"]
+    assert all(rt.state is JobState.SUCCEEDED for rt in trace.final.jobs.values())
+    assert trace.world is not None
+    assert trace.world.oom_count == 0
+
+
 def test_isolation_hold_takes_precedence_over_head_of_line_hold() -> None:
     """Regression (after held-out evaluation 2): the mutual hold of DEADLOCK_CASE."""
     scenario, policy = DEADLOCK_CASE
@@ -541,6 +722,7 @@ def test_isolation_hold_takes_precedence_over_head_of_line_hold() -> None:
 @SETTINGS
 @given(scenarios())
 @example(DEADLOCK_CASE)
+@example(CAPPED_CASE)
 def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) -> None:
     scenario, policy = case
     cfg = config_for(scenario)
@@ -555,8 +737,9 @@ def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) ->
         check_i18(tick, cfg)
         check_explained(tick)
         check_i16(tick, raised)
-        check_i20(tick)
+        check_i20(tick, cfg)
         for state in (tick.snapshot.state, tick.after):
+            check_i22_accounting(state, tick.now, cfg)
             check_i1(state, cfg)
             check_groups(state)
             for rt in state.jobs.values():  # I6

@@ -199,6 +199,8 @@ class JobRuntime:
     admitted_estimate: Mapping[DeviceId, Resources | None] = field(default_factory=frozen_map)
     trusted: frozenset[DeviceId] = frozenset()
     admitted_observations: Mapping[DeviceId, int] = field(default_factory=frozen_map)
+    # Foreign usage at admission on the trusted devices; the cap of the charge (docs/algorithm.md).
+    admitted_foreign: Mapping[DeviceId, Resources] = field(default_factory=frozen_map)
     stable_at: float | None = None
     starting_since: float | None = None
     warm_start: float | None = None

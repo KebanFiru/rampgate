@@ -41,6 +41,7 @@ from rampgate import (
     StopReason,
     UnknownEstimateBlocked,
     Unpaused,
+    WaitingForExclusiveDevice,
     WaitingForWarmup,
     Warn,
     WarnCleared,
@@ -602,3 +603,145 @@ def test_start_rejects_trusted_device_without_estimate() -> None:
     d = Driver().submit()
     with pytest.raises(InvalidTransition, match="trusted"):
         d(Start("j", 1, (GPU,), False, {}, 0.0, {GPU: None}, frozenset({GPU})))
+
+
+# -- the charge function: one amount for admission and accounting (I22) ---------------------------
+
+
+def assert_needs(explanation: object, need: float, available: float) -> None:
+    assert isinstance(explanation, InsufficientResources)
+    assert (explanation.device_id, explanation.dim) == (GPU, "vram")
+    assert explanation.need == pytest.approx(need)
+    assert explanation.available == pytest.approx(available)
+
+
+def stable_a(peak: float = 60) -> Driver:
+    """A STABLE job reserving ``peak * safety_margin`` (60 -> 69), leaving 31 free of 100."""
+    return Driver().to(JobState.WARMING, "a").observe(1.0, "a", vram=peak).stable("a")
+
+
+def trusted_b(d: Driver, vram: float, observations: int) -> Snapshot:
+    d.submit("b")
+    return trusted_snapshot(d, "b", vram, observations)
+
+
+def test_charge_few_observations_refused_between_e_and_e_times_safety_margin() -> None:
+    d = stable_a()
+    # 28 <= 31 < 28 * 1.15 = 32.2: the raw estimate fits, the charge does not.
+    dec = decide(trusted_b(d, 28, 1), 2.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == []
+    assert_needs(dec.explanations["b"], 32.2, 31)
+
+
+def test_charge_enough_observations_refused_between_e_and_e_times_trusted_margin() -> None:
+    d = stable_a()
+    # 30 <= 31 < 30 * 1.05 = 31.5, but 28 * 1.05 = 29.4 fits.
+    assert starts(decide(trusted_b(d, 30, 3), 2.0, d.config, FifoPolicy(strict=False))) == []
+    d = stable_a()
+    assert starts(decide(trusted_b(d, 28, 3), 2.0, d.config, FifoPolicy(strict=False))) == ["b"]
+
+
+def test_untrusted_candidate_is_still_admitted_on_the_raw_estimate() -> None:
+    d = stable_a().submit("b")
+    snap = Snapshot(d.state, {"b": {GPU: Resources(vram=30)}})  # not trusted: 30 <= 31
+    assert starts(decide(snap, 2.0, d.config, FifoPolicy(strict=False))) == ["b"]
+
+
+def test_charge_equals_warming_load_in_the_same_tick_and_the_next() -> None:
+    # b (40) is charged 42 right after its Start, so c (57 * 1.05 = 59.85 > 58) is refused in
+    # the same tick; its raw 57 would have fit.
+    d = Driver().submit("b").submit("c")
+    snap = Snapshot(
+        d.state,
+        {"b": {GPU: Resources(vram=40)}, "c": {GPU: Resources(vram=57)}},
+        frozenset({("b", GPU), ("c", GPU)}),
+        {("b", GPU): 3, ("c", GPU): 3},
+    )
+    dec = decide(snap, 0.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]
+    assert_needs(dec.explanations["c"], 59.85, 58)
+    apply(d, dec)
+    # The same amount accounts for b in this tick's later bookkeeping and in the next tick.
+    for now in (0.0, 5.0):
+        assert device_loads(d.state, now, d.config)[GPU].warming_usage["vram"] == pytest.approx(42)
+
+
+def test_capped_charge_starts_alone_on_an_empty_device_and_nothing_joins() -> None:
+    d = Driver().submit("b").submit("c")
+    snap = Snapshot(
+        d.state,
+        {"b": {GPU: Resources(vram=90)}, "c": {GPU: Resources(vram=1)}},
+        frozenset({("b", GPU), ("c", GPU)}),
+        {("b", GPU): 1, ("c", GPU): 3},
+    )
+    dec = decide(snap, 0.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]  # 90 * 1.15 = 103.5 > 100: charged C - F = 100
+    assert_needs(dec.explanations["c"], 1.05, 0)
+    apply(d, dec)
+    assert device_loads(d.state, 0.0, d.config)[GPU].warming_usage == Resources(vram=100)
+    d.started("b", t=0.0)
+    assert device_loads(d.state, 9.0, d.config)[GPU].warming_usage == Resources(vram=100)
+    assert not [w for w in of_type(dec, Warn) if isinstance(w.warning, CapacityExceeded)]  # type: ignore[attr-defined]
+
+
+def test_capped_charge_is_c_minus_foreign_and_waits_next_to_a_managed_job() -> None:
+    d = Driver().submit("b")
+    d.foreign(0.0, vram=20)
+    dec = decide(trusted_b(d, 80, 1), 1.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]  # 80 * 1.15 = 92 > 100 - 20
+    (start,) = of_type(dec, Start)
+    assert start.foreign == {GPU: Resources(vram=20)}  # type: ignore[attr-defined]
+    apply(d, dec)
+    assert device_loads(d.state, 1.0, d.config)[GPU].warming_usage == Resources(vram=80)
+    busy = stable_a(10)
+    dec = decide(trusted_b(busy, 97, 3), 2.0, busy.config, FifoPolicy(strict=False))
+    assert starts(dec) == []  # a managed job is on the device: the capped job waits
+    assert dec.explanations["b"] == WaitingForExclusiveDevice(GPU)
+
+
+def capacity_warnings(dec: object) -> list[object]:
+    return [w for w in of_type(dec, Warn) if isinstance(w.warning, CapacityExceeded)]  # type: ignore[attr-defined]
+
+
+def test_capacity_exceeded_is_raw_estimate_against_raw_capacity_trusted_jobs_too() -> None:
+    d = stable_a()
+    # E > C: the warning, for a trusted job as well (its charge is capped, the warning is not).
+    assert capacity_warnings(decide(trusted_b(d, 120, 3), 2.0, d.config, FifoPolicy(strict=False)))
+    d = stable_a().submit("b")
+    dec = decide(Snapshot(d.state, {"b": {GPU: Resources(vram=120)}}), 2.0, d.config, FifoPolicy())
+    assert capacity_warnings(dec)
+    # E <= C < E * m: the cap applies, but there is no warning.
+    d = stable_a()
+    dec = decide(trusted_b(d, 90, 1), 2.0, d.config, FifoPolicy(strict=False))
+    assert not capacity_warnings(dec)
+
+
+def test_capped_trusted_job_waits_for_an_exclusive_device_then_starts_alone() -> None:
+    d = stable_a(10)  # a is STABLE on the device (reservation 11.5)
+    dec = decide(trusted_b(d, 90, 1), 2.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == []
+    assert dec.explanations["b"] == WaitingForExclusiveDevice(GPU)
+    assert not capacity_warnings(dec)
+    # An uncapped trusted job that merely does not fit is still InsufficientResources.
+    d = stable_a()
+    dec = decide(trusted_b(d, 30, 3), 2.0, d.config, FifoPolicy(strict=False))
+    assert isinstance(dec.explanations["b"], InsufficientResources)
+    # Once the device is empty the capped job starts alone.
+    d = Driver().submit("b")
+    dec = decide(trusted_snapshot(d, "b", 90, 1), 2.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]
+
+
+def test_start_records_foreign_usage_for_trusted_devices_only() -> None:
+    d = Driver().submit("b")
+    d.foreign(0.0, vram=5)
+    (start,) = of_type(
+        decide(trusted_snapshot(d, "b", 10), 1.0, d.config, FifoPolicy(strict=False)), Start
+    )
+    assert start.foreign == {GPU: Resources(vram=5)}  # type: ignore[attr-defined]
+    d2 = Driver().submit("b")
+    (start2,) = of_type(
+        decide(Snapshot(d2.state, {"b": {GPU: Resources(vram=10)}}), 1.0, d2.config, FifoPolicy()),
+        Start,
+    )
+    assert start2.foreign == {}  # type: ignore[attr-defined]

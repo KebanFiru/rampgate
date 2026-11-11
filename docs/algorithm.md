@@ -15,12 +15,14 @@ At most one job **without a trusted estimate** is STARTING or WARMING on a devic
 A candidate is admitted on *d* if, in every dimension:
 
 ```
-F + Σ reservations of STABLE jobs + Σ W of warming jobs + E' ≤ capacity
+F + Σ reservations of STABLE jobs + Σ W of warming jobs + charge ≤ capacity
 ```
 
 - `F` is the foreign usage (see below).
-- `W` is a warming job's estimate with a margin, or its current usage when that is larger.
-- `E'` is the candidate's estimate × `trusted_margin` (1.05) when the estimate is trusted and backed by `min_trusted_observations` (3), else × `safety_margin` (1.15).
+- `charge` is **one function, used by admission and by accounting**. For a **trusted** estimate `E` it is `min(E × m + q_d, C_d − F_d)`, where `m` is `trusted_margin` (1.05) when the estimate is backed by `min_trusted_observations` (3) observations and `safety_margin` (1.15) otherwise, and `q_d` is the device's allocation granularity (`Device.alloc_granularity`, 0 unless set). For an **untrusted** estimate it is `E`. The comparison is direct (never through a clamped free amount), so an overcommitted device refuses even a zero estimate.
+- `W` is a warming job's current usage or its charge, whichever is larger (`max(charge, usage)`; an untrusted job counts `max(E, usage)`). The amount a job is admitted with is therefore exactly the amount it is charged right after its `Start`, in the same tick and in later ticks. The `Start` records the observation count and `F_d` (`Start.observations`, `Start.foreign`) and the reducer keeps them for the attempt, so the later ticks charge the same capped amount.
+- **Cap.** When `E × m + q_d > C_d − F_d`, the charge fills the remaining capacity: the job starts only when it can run alone on the device, and nothing joins it while it warms. If it truly does not fit, its OOM while alone gives `EXCEEDS_DEVICE_CAPACITY` through Rule O. Without the cap such a job could never be admitted, even on an empty device.
+- Every comparison of a trusted candidate's amount with free capacity uses the charge: the fit check, the foreign-usage explanation (evaluated at `F = 0` for "would fit without foreign usage"), `InsufficientResources`, and and the cap's explanation `WaitingForExclusiveDevice(d)` (a capped trusted job that waits because other managed jobs are on `d`; it takes precedence over the other waiting explanations except `WaitingForIsolation`). `Warn(CapacityExceeded)` keeps its meaning: a pending job's raw estimate `E` exceeds the device's raw capacity `C`, for trusted jobs too, whatever the cap does.
 - An unknown estimate needs `unknown_min_free` (10 % of capacity by default) to be free.
 
 Gang jobs are admitted on all their devices or none.

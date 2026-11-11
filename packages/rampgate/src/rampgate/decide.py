@@ -22,6 +22,7 @@ steps see the effect of earlier ones within the same tick:
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Protocol
@@ -59,6 +60,7 @@ from rampgate.explain import (
     InsufficientResources,
     RejectedByAdmission,
     UnknownEstimateBlocked,
+    WaitingForExclusiveDevice,
     WaitingForIsolation,
     WaitingForSibling,
     WaitingForWarmup,
@@ -142,17 +144,26 @@ def _is_warming_like(rt: JobRuntime) -> bool:
     return rt.state in _WARMING_LIKE or (rt.state is JobState.STOPPING and not rt.reservation)
 
 
-def _warming_load(rt: JobRuntime, d: DeviceId, config: Config) -> Resources:
-    """``W_j,d`` (Rule A): ``max(E * margin, usage)`` for a trusted estimate (`trusted_margin`
-    with enough observations, rule A, else `safety_margin`), otherwise ``max(E, usage)`` with
-    the estimate used at admission (0 if it was unknown)."""
+def _warming_load(
+    rt: JobRuntime, d: DeviceId, config: Config, capacity: Resources, quantum: Resources
+) -> Resources:
+    """``W_j,d`` (Rule A): ``max(charge, usage)`` for a trusted estimate, with the charge
+    computed from what the `Start` recorded (estimate, observations, foreign usage at
+    admission); ``max(E, usage)`` for an untrusted one (0 if the estimate was unknown)."""
     usage = rt.usage.get(d, Resources())
     estimate = rt.admitted_estimate.get(d)
     if estimate is None:
         return usage
     if d in rt.trusted:
-        observed = rt.admitted_observations.get(d, 0)
-        return usage.max(estimate.scale(_trusted_margin(observed, config)))
+        amount = _charge(
+            estimate,
+            observations=rt.admitted_observations.get(d, 0),
+            capacity=capacity,
+            foreign=rt.admitted_foreign.get(d, Resources()),
+            quantum=quantum,
+            config=config,
+        )
+        return usage.max(amount)
     return usage.max(estimate)
 
 
@@ -161,6 +172,39 @@ def _trusted_margin(observations: int, config: Config) -> float:
     if observations >= config.min_trusted_observations:
         return config.trusted_margin
     return config.safety_margin
+
+
+def _charge(
+    estimate: Resources,
+    *,
+    observations: int,
+    capacity: Resources,
+    foreign: Resources,
+    quantum: Resources,
+    config: Config,
+) -> Resources:
+    """The charge function of a trusted estimate (docs/algorithm.md, Rule A, I22): per
+    dimension ``min(E * m + q_d, C_d - F_d)``. One function for admission and accounting.
+
+    The cap is nudged down by ulps until ``F + cap <= C`` holds in floating point, so a
+    capped job always passes the direct comparison on an otherwise idle device."""
+    margin = _trusted_margin(observations, config)
+    out: dict[str, float] = {}
+    for dim, value in estimate.items():
+        amount = value * margin + quantum[dim]
+        f, c = foreign[dim], capacity[dim]
+        cap = max(0.0, c - f)
+        if amount > cap:
+            amount = cap
+            while amount > 0 and f + amount > c:
+                amount = math.nextafter(amount, 0.0)
+        out[dim] = amount
+    return Resources(out)
+
+
+def _quantum(device: object) -> Resources:
+    """``q_d``: the device's allocation granularity (0 until Device.alloc_granularity exists)."""
+    return Resources()
 
 
 def device_loads(state: State, now: float, config: Config) -> dict[DeviceId, DeviceLoad]:
@@ -175,7 +219,7 @@ def device_loads(state: State, now: float, config: Config) -> dict[DeviceId, Dev
         warming_job: JobId | None = None
         for rt in state.jobs_on(d):
             if _is_warming_like(rt):
-                warming_usage = warming_usage + _warming_load(rt, d, config)
+                warming_usage += _warming_load(rt, d, config, ds.capacity, _quantum(ds.device))
                 if d not in rt.trusted:
                     warming_job = warming_job or rt.id
             elif rt.state in (JobState.STABLE, JobState.STOPPING):
@@ -207,6 +251,8 @@ def measured_free(state: State, device_id: DeviceId, now: float, config: Config)
 class Admission(Protocol):
     """The admission step of `decide`: everything else is shared by every strategy.
 
+    ``estimate`` is the amount to admit: the charge for a trusted estimate (docs/algorithm.md,
+    Rule A), else the estimate (None if unknown).
     ``probation``: whether Rule P applies (at most one STARTING/WARMING job per
     device). ``fits``: whether ``rt`` may start on ``device_id`` this tick
     (``force`` jobs skip it);
@@ -533,6 +579,9 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
     holds = sibling_holds(replace(tick.snapshot, state=tick.state)) if isolation else SiblingHolds()
     isolating = _isolation_holders(tick.state, holds.candidates) if isolation else {}
 
+    def observed(rt: JobRuntime, d: DeviceId) -> int:
+        return tick.snapshot.observations.get((rt.id, d), 0)
+
     for job_id in list(policy.candidates(tick.state, tick.now)):
         rt = tick.state.jobs.get(job_id)
         if rt is None or rt.state is not JobState.PENDING:
@@ -572,6 +621,13 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
         # An untrusted warming job holds its device against every start, trusted ones too:
         # its peak is unknown, so it gets everything currently free (docs/algorithm.md, I17).
         probation = [d for d in devices if d in warming] if admission.probation else []
+        # What the candidate is admitted with and charged afterwards: the charge function
+        # for a trusted estimate (I22), E otherwise.
+        amounts: dict[DeviceId, Resources | None] = {}
+        for d in devices:
+            amounts[d] = estimates[d]
+            if d in trusted:
+                amounts[d] = _charge_on(tick, estimates[d], d, loads[d].foreign, observed(rt, d))
         no_fit = [
             d
             for d in devices
@@ -579,7 +635,7 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
             and not admission.fits(
                 rt,
                 d,
-                estimate=estimates[d],
+                estimate=amounts[d],
                 load=loads[d],
                 state=tick.state,
                 now=tick.now,
@@ -597,15 +653,14 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
                 tick.now,
                 estimates,
                 trusted,
-                {d: tick.snapshot.observations.get((rt.id, d), 0) for d in sorted(trusted)},
+                {d: observed(rt, d) for d in sorted(trusted)},
+                {d: loads[d].foreign for d in sorted(trusted)},
             )
             tick.emit(start)
             for d in devices:
-                e = estimates[d] or Resources()
+                e = amounts[d] or Resources()
                 if d in trusted:
-                    margin = _trusted_margin(start.observations[d], tick.config)
-                    extra = loads[d].warming_usage + e.scale(margin)
-                    loads[d] = replace(loads[d], warming_usage=extra)
+                    loads[d] = replace(loads[d], warming_usage=loads[d].warming_usage + e)
                     continue
                 warming[d] = rt.id
                 extra = loads[d].warming_usage + e
@@ -613,27 +668,119 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
             continue
 
         failing = sorted(set(probation) | set(no_fit))
+        exclusive = _exclusive_device(
+            tick,
+            rt,
+            estimates=estimates,
+            trusted=trusted,
+            foreign={d: loads[d].foreign for d in devices},
+            observations={d: observed(rt, d) for d in devices},
+        )
         tick.explanations[job_id] = _blocked_explanation(
             rt,
+            exclusive=exclusive,
             failing=failing,
             probation=probation,
-            estimates=estimates,
+            estimates=amounts,
             loads=loads,
             warming=warming,
             admission=admission,
         )
         for d in no_fit:
-            estimate = estimates[d]
-            if estimate is not None and _blocked_by_foreign(loads[d], estimate):
+            amount = amounts[d]
+            if amount is not None and _blocked_by_foreign(
+                loads[d],
+                _without_foreign(
+                    tick,
+                    estimates[d],
+                    d,
+                    observations=observed(rt, d),
+                    trusted=trusted,
+                    amount=amount,
+                ),
+            ):
                 tick.foreign_blocked.setdefault(d, []).append(rt.id)
         if blocking:
             for d in devices if rt.job.is_gang else failing:
                 held.setdefault(d, rt.id)
 
 
+def _is_capped(
+    tick: _Tick, estimate: Resources, d: DeviceId, foreign: Resources, observations: int
+) -> bool:
+    """``E * m + q > C - F`` in some dimension: the trusted charge on ``d`` is capped."""
+    ds = tick.state.devices[d]
+    margin = _trusted_margin(observations, tick.config)
+    quantum = _quantum(ds.device)
+    return any(
+        value * margin + quantum[dim] > ds.capacity[dim] - foreign[dim]
+        for dim, value in estimate.items()
+    )
+
+
+def _exclusive_device(
+    tick: _Tick,
+    rt: JobRuntime,
+    *,
+    estimates: Mapping[DeviceId, Resources | None],
+    trusted: frozenset[DeviceId],
+    foreign: Mapping[DeviceId, Resources],
+    observations: Mapping[DeviceId, int],
+) -> DeviceId | None:
+    """A device where ``rt``'s trusted charge is capped and other managed jobs are active."""
+    for d in rt.job.devices:
+        estimate = estimates[d]
+        if (
+            d in trusted
+            and estimate is not None
+            and _is_capped(tick, estimate, d, foreign[d], observations[d])
+            and any(o.id != rt.id and o.state in ACTIVE_STATES for o in tick.state.jobs_on(d))
+        ):
+            return d
+    return None
+
+
+def _charge_on(
+    tick: _Tick,
+    estimate: Resources | None,
+    d: DeviceId,
+    foreign: Resources,
+    observations: int,
+) -> Resources | None:
+    """`_charge` of a trusted estimate on device ``d`` with foreign usage ``foreign``."""
+    if estimate is None:
+        return None
+    ds = tick.state.devices[d]
+    return _charge(
+        estimate,
+        observations=observations,
+        capacity=ds.capacity,
+        foreign=foreign,
+        quantum=_quantum(ds.device),
+        config=tick.config,
+    )
+
+
+def _without_foreign(
+    tick: _Tick,
+    estimate: Resources | None,
+    d: DeviceId,
+    *,
+    observations: int,
+    trusted: frozenset[DeviceId],
+    amount: Resources,
+) -> Resources:
+    """The amount the candidate would be charged on a device without foreign usage (the
+    counterfactual of ``BlockedByForeignUsage``): the same charge function at ``F = 0``."""
+    if d not in trusted:
+        return amount
+    return _charge_on(tick, estimate, d, Resources(), observations) or amount
+
+
 def _blocked_explanation(
     rt: JobRuntime,
     *,
+    exclusive: DeviceId | None,
     failing: list[DeviceId],
     probation: list[DeviceId],
     estimates: Mapping[DeviceId, Resources | None],
@@ -641,6 +788,8 @@ def _blocked_explanation(
     warming: Mapping[DeviceId, JobId],
     admission: Admission,
 ) -> Explanation:
+    if exclusive is not None:  # right after WaitingForIsolation, before the gang case
+        return WaitingForExclusiveDevice(exclusive)
     if rt.job.is_gang and len(failing) < len(rt.job.placement):
         return GangPartiallyBlocked(tuple(failing))
     if probation:
@@ -648,7 +797,7 @@ def _blocked_explanation(
     d = failing[0]
     if not isinstance(admission, ProbationAdmission):
         return RejectedByAdmission(d, admission.name)
-    estimate = estimates[d]
+    estimate = estimates[d]  # the amount: the charge for a trusted estimate
     if estimate is None:
         return UnknownEstimateBlocked(d)
     load = loads[d]

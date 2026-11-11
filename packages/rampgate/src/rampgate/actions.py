@@ -107,6 +107,9 @@ class Start(_ActionMixin):
     trusted: frozenset[DeviceId] = frozenset()
     # Per trusted device: complete observations behind the estimate (rule A, docs/algorithm.md).
     observations: Mapping[DeviceId, int] = field(default_factory=frozen_map)
+    # Per trusted device: the foreign usage ``F_d`` at admission, which caps the charge for the
+    # attempt (docs/algorithm.md, Rule A).
+    foreign: Mapping[DeviceId, Resources] = field(default_factory=frozen_map)
 
 
 @dataclass(frozen=True, slots=True)

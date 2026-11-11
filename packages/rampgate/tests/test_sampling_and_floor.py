@@ -268,7 +268,7 @@ def test_v4_dump_loads_with_floor_off_and_no_samples() -> None:
     engine.observe_sample(GPU, 1.0, Resources(vram=50), {"j": JobSample(1, Resources(vram=40))})
     state = engine.state
     v5 = dump_state(state)
-    assert v5["schema_version"] == SCHEMA_VERSION == 6
+    assert v5["schema_version"] == SCHEMA_VERSION
 
     def strip(node: object) -> object:
         if isinstance(node, dict):

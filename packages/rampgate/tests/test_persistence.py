@@ -126,6 +126,42 @@ def test_v1_dump_loads_with_empty_usage_samples() -> None:
     assert loaded == replace(d.state, jobs=frozen_map({"j": expected}))
 
 
+def test_v6_dump_loads_without_foreign_at_admission_and_v7_round_trips_it() -> None:
+    d = Driver().submit()
+    d(
+        Start(
+            "j",
+            1,
+            (GPU,),
+            False,
+            {GPU: Resources(vram=80)},
+            0.0,
+            {GPU: Resources(vram=10)},
+            frozenset({GPU}),
+            {GPU: 3},
+            {GPU: Resources(vram=5)},
+        )
+    )
+    assert d.rt().admitted_foreign == {GPU: Resources(vram=5)}
+    assert roundtrip(d.state) == d.state  # v7 round-trips the foreign usage
+
+    def strip(node: object) -> object:
+        if isinstance(node, dict):
+            out = {k: strip(v) for k, v in node.items()}
+            if out.get("$t") in ("JobRuntime", "Start"):
+                out["f"].pop("admitted_foreign", None)  # type: ignore[attr-defined]
+                out["f"].pop("foreign", None)  # type: ignore[attr-defined]
+            return out
+        if isinstance(node, list):
+            return [strip(v) for v in node]
+        return node
+
+    v6 = {"format": "rampgate.state", "schema_version": 6, "state": strip(to_data(d.state))}
+    loaded = load_state(v6)
+    assert loaded.jobs["j"].admitted_foreign == {}
+    assert loaded == replace(d.state, jobs=frozen_map({"j": replace(d.rt(), admitted_foreign={})}))
+
+
 def test_migration_path(monkeypatch: pytest.MonkeyPatch) -> None:
     state = Driver().submit().state
     current = dump_state(state)

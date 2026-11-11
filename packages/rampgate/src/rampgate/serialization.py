@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 STATE_FORMAT = "rampgate.state"
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _v1_to_v2(payload: Any) -> Any:
@@ -108,6 +108,22 @@ def _v5_to_v6(payload: Any) -> Any:
     return payload
 
 
+def _v6_to_v7(payload: Any) -> Any:
+    """v7 adds the foreign usage at admission that caps a trusted charge:
+    ``JobRuntime.admitted_foreign`` and ``Start.foreign``; v6 dumps start empty (the cap is the
+    whole capacity, i.e. no cap beyond ``C``)."""
+    if isinstance(payload, dict):
+        out = {k: _v6_to_v7(v) for k, v in payload.items()}
+        if out.get("$t") == "JobRuntime":
+            out["f"].setdefault("admitted_foreign", {"$m": []})
+        if out.get("$t") == "Start":
+            out["f"].setdefault("foreign", {"$m": []})
+        return out
+    if isinstance(payload, list):
+        return [_v6_to_v7(v) for v in payload]
+    return payload
+
+
 # MIGRATIONS[v] upgrades a version-v ``state`` payload to version v + 1.
 MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     1: _v1_to_v2,
@@ -115,6 +131,7 @@ MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     3: _v3_to_v4,
     4: _v4_to_v5,
     5: _v5_to_v6,
+    6: _v6_to_v7,
 }
 
 
