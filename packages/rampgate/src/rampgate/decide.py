@@ -657,6 +657,9 @@ def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  
                 {d: loads[d].foreign for d in sorted(trusted)},
             )
             tick.emit(start)
+            if isolation:  # I21/I19 are judged on the state within the tick: a start changes them
+                holds = sibling_holds(replace(tick.snapshot, state=tick.state))
+                isolating = _isolation_holders(tick.state, holds.candidates)
             for d in devices:
                 e = amounts[d] or Resources()
                 if d in trusted:

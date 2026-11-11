@@ -690,6 +690,55 @@ def _capped_case() -> tuple[Scenario, OrderingPolicy]:
 CAPPED_CASE = _capped_case()
 
 
+def _sibling_hold_case() -> tuple[Scenario, OrderingPolicy]:
+    """Found by hypothesis while adding round 2's q_d draw; it predates round 2 (reproduced on
+    7939e8b). j3 OOMs on gpu:2 before it is stable, so the template f1 is held; at t = 26 j4
+    (the measurement candidate) and j1 were started in the same tick: the hold had been
+    computed before j4's start, so j1 did not wait for its now running sibling (I21)."""
+
+    def spiky(base: int, spike: int, duration: float) -> Spiky:
+        return Spiky(
+            base=Resources(vram=base),
+            spike=Resources(vram=spike),
+            every_s=10.0,
+            duration_s=duration,
+            checkpoint_every_s=5.0,
+        )
+
+    def job(i: int, devices: list[str], fp: tuple[str, ...], w: Any, at: float) -> SimJob:
+        return SimJob(Job(f"j{i}", dict.fromkeys(devices, None), fingerprint=fp), w, at)
+
+    ramp = RampPlateau(
+        duration_s=25.0,
+        checkpoint_every_s=5.0,
+        load_s=1.0,
+        ramp_s=1.0,
+        plateau=Resources(vram=1),
+    )
+    f1 = ("f1",)
+    jobs = (
+        job(0, ["gpu:1", "gpu:2"], f1, ramp, 0.0),
+        job(1, ["gpu:0"], f1, spiky(1, 1, 10.0), 26.0),
+        job(2, ["gpu:0"], (), spiky(1, 1, 10.0), 0.0),
+        job(3, ["gpu:0", "gpu:2"], f1, spiky(5, 95, 11.0), 0.0),
+        job(4, ["gpu:2"], f1, spiky(1, 1, 10.0), 25.0),
+    )
+    devices = tuple(Device(f"gpu:{i}", Resources(vram=100)) for i in range(3))
+    return Scenario(devices, jobs, seed=0), FifoPolicy(strict=False)
+
+
+SIBLING_HOLD_CASE = _sibling_hold_case()
+
+
+def test_sibling_hold_sees_a_sibling_started_earlier_in_the_same_tick() -> None:
+    scenario, policy = SIBLING_HOLD_CASE
+    cfg = config_for(scenario)
+    trace = run(scenario, policy)
+    for tick in trace.ticks:
+        check_starts(tick, policy, cfg, history=True)
+    assert all(rt.state in TERMINAL_STATES for rt in trace.final.jobs.values())
+
+
 def test_capped_charge_runs_alone_and_the_invariants_hold() -> None:
     scenario, policy = CAPPED_CASE
     trace = run(scenario, policy)
@@ -723,6 +772,7 @@ def test_isolation_hold_takes_precedence_over_head_of_line_hold() -> None:
 @given(scenarios())
 @example(DEADLOCK_CASE)
 @example(CAPPED_CASE)
+@example(SIBLING_HOLD_CASE)
 def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) -> None:
     scenario, policy = case
     cfg = config_for(scenario)
