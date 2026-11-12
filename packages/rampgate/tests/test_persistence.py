@@ -162,6 +162,27 @@ def test_v6_dump_loads_without_foreign_at_admission_and_v7_round_trips_it() -> N
     assert loaded == replace(d.state, jobs=frozen_map({"j": replace(d.rt(), admitted_foreign={})}))
 
 
+def test_v7_dump_loads_with_alloc_granularity_off_and_v8_round_trips_it() -> None:
+    device = Device(GPU, Resources(vram=100), alloc_granularity=Resources(vram=2))
+    state = Driver([device]).submit().state
+    assert roundtrip(state) == state
+
+    def strip(node: object) -> object:
+        if isinstance(node, dict):
+            out = {k: strip(v) for k, v in node.items()}
+            if out.get("$t") == "Device":
+                out["f"].pop("alloc_granularity", None)  # type: ignore[attr-defined]
+            return out
+        if isinstance(node, list):
+            return [strip(v) for v in node]
+        return node
+
+    v7 = {"format": "rampgate.state", "schema_version": 7, "state": strip(to_data(state))}
+    loaded = load_state(v7)
+    assert loaded.devices[GPU].device.alloc_granularity == Resources()
+    assert loaded.devices[GPU].device.capacity == Resources(vram=100)
+
+
 def test_migration_path(monkeypatch: pytest.MonkeyPatch) -> None:
     state = Driver().submit().state
     current = dump_state(state)

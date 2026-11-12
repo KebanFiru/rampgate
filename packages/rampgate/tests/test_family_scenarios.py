@@ -107,3 +107,14 @@ def test_size_class_comes_from_the_linear_base(scenarios: Any) -> None:
         large = f.linear_base(b, s) >= 30
         lo, hi = (900, 1800) if large else (300, 900)
         assert lo <= sj.workload.duration_s <= hi
+
+
+def test_only_the_misspec_variants_have_an_allocation_granularity(scenarios: Any) -> None:
+    for name in (*RANDOM, *ASCENDING):
+        quanta = {d.alloc_granularity["vram"] for d in scenarios.make(name, 0).scenario.devices}
+        assert quanta == ({2.0} if "misspec" in name else {0}), name
+    for name in scenarios.NAMES:
+        if not name.startswith("f_family"):
+            assert all(
+                d.alloc_granularity.is_zero for d in scenarios.make(name, 0).scenario.devices
+            )

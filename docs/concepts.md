@@ -7,12 +7,13 @@
 ## Device
 
 ```python
-Device(id, capacity, labels={}, stable_min_usage=Resources())
+Device(id, capacity, labels={}, stable_min_usage=Resources(), alloc_granularity=Resources())
 ```
 
 - `capacity`: everything the device has, e.g. a GPU's total memory.
 - `labels`: free-form. The history estimator uses `labels["kind"]` to group devices of the same kind.
 - `stable_min_usage`: the **Rule S usage floor** (see [Algorithm](algorithm.md#rule-s-stability)). A job that reports no steps is not considered stable on this device before its usage there has exceeded the floor. It is off by default. `rampgate-nvml` sets 256 MiB; without that adapter, set it yourself.
+- `alloc_granularity`: `q_d`, the device's **allocation granularity** (see [Rule A](algorithm.md#rule-a-admission)). A job's usage on the device is its continuous demand rounded up to a multiple of `q_d` (or carries a rounding excess below `q_d` per allocator segment), so the charge of a trusted estimate adds `q_d` once. It is off (0) by default because rampgate does not know the device's units or the framework's allocator. `rampgate-nvml` sets 20 MiB of `vram` (`alloc_granularity_mib`; not yet validated on real hardware).
 
 ## Job
 

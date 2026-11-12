@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 STATE_FORMAT = "rampgate.state"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def _v1_to_v2(payload: Any) -> Any:
@@ -124,6 +124,19 @@ def _v6_to_v7(payload: Any) -> Any:
     return payload
 
 
+def _v7_to_v8(payload: Any) -> Any:
+    """v8 adds the allocation granularity ``Device.alloc_granularity`` (``q_d``, off); v7
+    dumps start with it off."""
+    if isinstance(payload, dict):
+        out = {k: _v7_to_v8(v) for k, v in payload.items()}
+        if out.get("$t") == "Device":
+            out["f"].setdefault("alloc_granularity", {"$r": {}})
+        return out
+    if isinstance(payload, list):
+        return [_v7_to_v8(v) for v in payload]
+    return payload
+
+
 # MIGRATIONS[v] upgrades a version-v ``state`` payload to version v + 1.
 MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     1: _v1_to_v2,
@@ -132,6 +145,7 @@ MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     4: _v4_to_v5,
     5: _v5_to_v6,
     6: _v6_to_v7,
+    7: _v7_to_v8,
 }
 
 

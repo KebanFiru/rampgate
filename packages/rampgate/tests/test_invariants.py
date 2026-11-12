@@ -87,7 +87,7 @@ from rampgate_testkit import examples
 
 def quantum_of(state: State, d: str) -> Resources:
     """``q_d`` of device ``d``."""
-    return Resources()
+    return state.devices[d].device.alloc_granularity
 
 
 CFG = Config(
@@ -133,7 +133,11 @@ workloads = st.one_of(
 @st.composite
 def scenarios(draw: st.DrawFn) -> tuple[Scenario, OrderingPolicy]:
     n_dev = draw(st.integers(1, 3))
-    devices = tuple(Device(f"gpu:{i}", Resources(vram=100)) for i in range(n_dev))
+    quantum = draw(st.sampled_from([0, 0, 1, 5]))  # q_d: half the scenarios have none
+    devices = tuple(
+        Device(f"gpu:{i}", Resources(vram=100), alloc_granularity=Resources(vram=quantum))
+        for i in range(n_dev)
+    )
     ids = [d.id for d in devices]
     jobs = []
     for i in range(draw(st.integers(1, 7))):

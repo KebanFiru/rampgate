@@ -10,6 +10,7 @@ from rampgate import (
     CancelRequested,
     CapacityExceeded,
     Config,
+    Device,
     DeviceHeldFor,
     DeviceObserved,
     EnginePaused,
@@ -745,3 +746,73 @@ def test_start_records_foreign_usage_for_trusted_devices_only() -> None:
         Start,
     )
     assert start2.foreign == {}  # type: ignore[attr-defined]
+
+
+# -- allocation granularity q_d (B) ---------------------------------------------------------------
+
+
+def quantized(q: float, cap: float = 80) -> Driver:
+    return Driver([Device(GPU, Resources(vram=cap), alloc_granularity=Resources(vram=q))])
+
+
+def two_trusted(d: Driver, vram: float, observations: int = 3) -> Snapshot:
+    d.submit("b").submit("c")
+    return Snapshot(
+        d.state,
+        {"b": {GPU: Resources(vram=vram)}, "c": {GPU: Resources(vram=vram)}},
+        frozenset({("b", GPU), ("c", GPU)}),
+        {("b", GPU): observations, ("c", GPU): observations},
+    )
+
+
+def test_alloc_granularity_is_what_refuses_the_second_job_of_a_template() -> None:
+    # Two trusted jobs of one template (E = 38, three observations) on 80 GiB. Without q_d
+    # the charge is 38 * 1.05 = 39.9 each and 79.8 <= 80: both start (admission and
+    # accounting already agree, so (A) alone admits). With q_d = 2 each is charged
+    # 39.9 + 2 = 41.9 and the second is refused.
+    plain = quantized(0)
+    assert starts(decide(two_trusted(plain, 38), 0.0, plain.config, FifoPolicy(strict=False))) == [
+        "b",
+        "c",
+    ]
+    rounded = quantized(2)
+    dec = decide(two_trusted(rounded, 38), 0.0, rounded.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]
+    assert_needs(dec.explanations["c"], 41.9, 80 - 41.9)
+    apply(rounded, dec)
+    assert device_loads(rounded.state, 0.0, rounded.config)[GPU].warming_usage["vram"] == (
+        pytest.approx(41.9)
+    )
+
+
+def test_alloc_granularity_is_added_once_per_trusted_job_and_never_to_untrusted_ones() -> None:
+    d = quantized(2, cap=100)
+    d.submit("b").submit("c")
+    snap = Snapshot(
+        d.state,
+        {"b": {GPU: Resources(vram=20)}, "c": {GPU: Resources(vram=10)}},
+        frozenset({("b", GPU)}),  # c is untrusted
+        {("b", GPU): 3},
+    )
+    dec = decide(snap, 0.0, d.config, FifoPolicy(strict=False))
+    # b is trusted: 20 * 1.05 + 2 = 23 (q is added once, after the margin). c is untrusted:
+    # charged its raw 10, no q.
+    assert starts(dec) == ["b", "c"]
+    apply(d, dec)
+    assert device_loads(d.state, 0.0, d.config)[GPU].warming_usage["vram"] == pytest.approx(33)
+
+
+def test_alloc_granularity_must_be_resources() -> None:
+    with pytest.raises(TypeError, match="alloc_granularity"):
+        Device(GPU, Resources(vram=1), alloc_granularity=2)  # type: ignore[arg-type]
+    assert Device(GPU, Resources(vram=1)).alloc_granularity == Resources()
+
+
+def test_capped_charge_with_alloc_granularity() -> None:
+    d = quantized(2, cap=100)
+    d.submit("b")
+    # 90 * 1.05 + 2 = 96.5 fits; 96 * 1.05 + 2 = 102.8 > 100 is capped at C - F = 100.
+    dec = decide(trusted_snapshot(d, "b", 96), 0.0, d.config, FifoPolicy(strict=False))
+    assert starts(dec) == ["b"]
+    apply(d, dec)
+    assert device_loads(d.state, 0.0, d.config)[GPU].warming_usage == Resources(vram=100)

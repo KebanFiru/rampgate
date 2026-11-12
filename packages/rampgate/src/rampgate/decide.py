@@ -68,6 +68,7 @@ from rampgate.explain import (
 from rampgate.model import (
     ACTIVE_STATES,
     TERMINAL_STATES,
+    Device,
     DeviceId,
     JobId,
     JobRuntime,
@@ -202,9 +203,9 @@ def _charge(
     return Resources(out)
 
 
-def _quantum(device: object) -> Resources:
-    """``q_d``: the device's allocation granularity (0 until Device.alloc_granularity exists)."""
-    return Resources()
+def _quantum(device: Device) -> Resources:
+    """``q_d``: the device's allocation granularity."""
+    return device.alloc_granularity
 
 
 def device_loads(state: State, now: float, config: Config) -> dict[DeviceId, DeviceLoad]:

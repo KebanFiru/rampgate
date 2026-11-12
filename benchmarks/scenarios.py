@@ -49,8 +49,17 @@ class Case:
     params: dict[str, Any]
 
 
-def _gpus(n: int, vram: float = 80.0) -> tuple[Device, ...]:
-    return tuple(Device(f"gpu:{i}", Resources(vram=vram), {"kind": "gpu"}) for i in range(n))
+def _gpus(n: int, vram: float = 80.0, quantum: float = 0.0) -> tuple[Device, ...]:
+    """``quantum``: the allocation granularity ``q_d`` of ``vram`` (GiB), 0 = continuous."""
+    return tuple(
+        Device(
+            f"gpu:{i}",
+            Resources(vram=vram),
+            {"kind": "gpu"},
+            alloc_granularity=Resources(vram=quantum),
+        )
+        for i in range(n)
+    )
 
 
 def _ramp(rng: random.Random, plateau: Resources, duration: float) -> RampPlateau:
@@ -283,7 +292,9 @@ def _family(seed: int, *, rho: float | None, ascending: bool) -> Case:
     """
     rng = random.Random(seed)
     durations = random.Random(f"durations:{seed}")
-    devices = _gpus(2)
+    # The misspec variants round demand up to _BLOCK_GIB blocks: q_d is the generator's own
+    # parameter. The other scenarios have continuous peaks and keep q_d = 0.
+    devices = _gpus(2, quantum=0.0 if rho is None else _BLOCK_GIB)
     families = family_templates()
     drawn = []
     for i in range(_FAMILY_JOBS):

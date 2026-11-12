@@ -135,6 +135,7 @@ class NvmlProbe:
         unit: str = "bytes",
         include_graphics: bool = False,
         stable_min_usage_mib: float = 256.0,
+        alloc_granularity_mib: float = 20.0,
         nvml: NvmlApi | None = None,
     ) -> None:
         if not index_to_device_id:
@@ -147,6 +148,7 @@ class NvmlProbe:
         self.unit = unit
         self.include_graphics = include_graphics
         self.stable_min_usage_mib = stable_min_usage_mib
+        self.alloc_granularity_mib = alloc_granularity_mib
         self._handles = {
             device_id: self._nvml.nvmlDeviceGetHandleByIndex(index)
             for index, device_id in index_to_device_id.items()
@@ -168,13 +170,33 @@ class NvmlProbe:
         (default 256 MiB, in this probe's unit): a CUDA context alone was measured at
         about 82 MiB on the L5 hardware, so a job below the floor has not started
         using the GPU yet. ``stable_min_usage_mib=0`` turns the floor off.
+
+        Its ``alloc_granularity`` (``q_d``, added once to the charge of a trusted
+        estimate, docs/algorithm.md) is ``alloc_granularity_mib`` (default 20 MiB, in this
+        probe's unit; 0 turns it off). Justification, from the PyTorch CUDA caching
+        allocator (``kRoundLarge``, ``kSmallBuffer``, ``kLargeBuffer``): NVML sees a
+        process's memory as the CUDA context plus the allocator's reserved segments, not
+        its tensors. Requests are rounded to 512 B; requests up to 1 MiB are served from
+        2 MiB segments, requests of 1-10 MiB from 20 MiB segments, larger requests get their
+        own segment rounded up to 2 MiB (also the usual driver allocation granularity,
+        ``cuMemGetAllocationGranularity``). The rounding excess of one segment is therefore
+        below 20 MiB. Limits: segments are rounded individually, so between two runs of an
+        identical config the excess can differ by more than one segment when the segment
+        layout differs (fragmentation, allocation order); ``expandable_segments`` and other
+        frameworks (JAX/XLA preallocation) behave differently; and the real-world analogue
+        of a coarse step is fragmentation and segment caching (reserved minus allocated
+        memory, hundreds of MiB to GiB), which ``q_d`` does not cover. At 20 MiB on 80 GiB
+        (0.024 %) the term is negligible; it matters where the step is coarse. **Not yet
+        validated on real hardware**; calibrate it like ``vacate_headroom``.
         """
         floor = self._resources(int(self.stable_min_usage_mib * MEMORY_UNITS["MiB"]))
+        quantum = self._resources(int(self.alloc_granularity_mib * MEMORY_UNITS["MiB"]))
         return [
             Device(
                 device_id,
                 self._resources(self._nvml.nvmlDeviceGetMemoryInfo(handle).total),
                 stable_min_usage=floor,
+                alloc_granularity=quantum,
             )
             for device_id, handle in self._handles.items()
         ]

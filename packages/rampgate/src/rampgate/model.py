@@ -86,12 +86,20 @@ class Device:
     by default, because rampgate does not know the device's units;
     ``rampgate_nvml.NvmlProbe`` sets 256 MiB of ``vram``. Without that adapter, set it
     yourself (a CUDA context alone was measured at ~82 MiB).
+
+    ``alloc_granularity`` is ``q_d``, the device's allocation granularity (docs/algorithm.md,
+    Rule A): a job's usage here is its continuous demand rounded up to a multiple of ``q_d``,
+    or carries a rounding excess below ``q_d`` per allocator segment, so the charge of a
+    trusted estimate adds ``q_d`` once. Off (``Resources()``, i.e. 0) by default, because
+    rampgate does not know the device's units or the framework's allocator;
+    ``rampgate_nvml.NvmlProbe`` sets 20 MiB of ``vram``.
     """
 
     id: DeviceId
     capacity: Resources
     labels: Mapping[str, str] = field(default_factory=frozen_map)
     stable_min_usage: Resources = field(default_factory=Resources)
+    alloc_granularity: Resources = field(default_factory=Resources)
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id:
@@ -100,6 +108,8 @@ class Device:
             raise TypeError("Device.capacity must be a Resources")
         if not isinstance(self.stable_min_usage, Resources):
             raise TypeError("Device.stable_min_usage must be a Resources")
+        if not isinstance(self.alloc_granularity, Resources):
+            raise TypeError("Device.alloc_granularity must be a Resources")
         object.__setattr__(self, "labels", frozen_map(self.labels))
 
 

@@ -80,6 +80,16 @@ def test_usage_floor_in_the_probes_unit_and_off() -> None:
     assert off.stable_min_usage == Resources()
 
 
+def test_allocation_granularity_in_the_probes_unit_and_off() -> None:
+    assert NvmlProbe({0: "g"}, unit="MiB", nvml=_fake()).devices()[
+        0
+    ].alloc_granularity == Resources(vram=20)
+    (gpu,) = NvmlProbe({0: "g"}, unit="GiB", alloc_granularity_mib=512, nvml=_fake()).devices()
+    assert gpu.alloc_granularity == Resources(vram=0.5)
+    (off,) = NvmlProbe({0: "g"}, alloc_granularity_mib=0, nvml=_fake()).devices()
+    assert off.alloc_granularity == Resources()
+
+
 def test_sample_reports_device_totals_and_compute_processes() -> None:
     probe = NvmlProbe({0: "gpu0", 1: "gpu1"}, unit="MiB", nvml=_fake())
     observed, processes = probe.sample(3.0)
