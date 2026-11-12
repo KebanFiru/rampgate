@@ -410,12 +410,15 @@ def _mark_stable(tick: _Tick) -> None:
         tick.emit(MarkStable(rt.id, rt.attempt, reservation, tick.now))
 
 
-def managed_changes(actions: Iterable[Action]) -> set[DeviceId]:
+def managed_changes(
+    actions: Iterable[Action], forced: frozenset[JobId] = frozenset()
+) -> set[DeviceId]:
     """Devices where a STABLE reservation changed (Rule V's trigger): a ``MarkStable`` or
-    ``UpdateReservation`` among ``actions``. Warming usage and foreign usage never trigger."""
+    ``UpdateReservation`` among ``actions``. Warming usage and foreign usage never trigger,
+    nor do the jobs in ``forced`` (docs/algorithm.md, Rule V)."""
     changed: set[DeviceId] = set()
     for action in actions:
-        if isinstance(action, MarkStable | UpdateReservation):
+        if isinstance(action, MarkStable | UpdateReservation) and action.job_id not in forced:
             changed.update(action.reservation)
     return changed
 
@@ -431,15 +434,20 @@ def _vacate(tick: _Tick) -> None:
     """Rule V (docs/algorithm.md): where a ``MarkStable``/``UpdateReservation`` left
     ``U_d > C * (1 - vacate_headroom)``, stop the newest admitted STABLE jobs until it fits.
     A ramping job is never a victim (it keeps growing while it stops), and the last
-    non-stopping managed job on a device is never vacated."""
-    for d in sorted(managed_changes(tick.actions)):
+    non-stopping managed job on a device is never vacated. Forced jobs (``force=True``)
+    are left out: not in ``U_d``, not in that count, never victims, and their changes do not
+    trigger it."""
+    forced = frozenset(j for j, rt in tick.state.jobs.items() if rt.job.force)
+    for d in sorted(managed_changes(tick.actions, forced)):
         ds = tick.state.devices.get(d)
         if ds is None:
             continue
         limit = ds.capacity.scale(1 - tick.config.vacate_headroom)
         foreign = ds.foreign_at(tick.now, tick.config.foreign_window_s)
         running = [
-            rt for rt in tick.state.jobs_on(d) if rt.state in (*_WARMING_LIKE, JobState.STABLE)
+            rt
+            for rt in tick.state.jobs_on(d)
+            if rt.state in (*_WARMING_LIKE, JobState.STABLE) and not rt.job.force
         ]
         while len(running) > 1:
             load = foreign

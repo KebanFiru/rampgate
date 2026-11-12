@@ -11,6 +11,7 @@ from rampgate import (
     ExitKind,
     FifoPolicy,
     JobState,
+    Overcommitted,
     PreemptRequested,
     Requeue,
     RequeueReason,
@@ -22,6 +23,7 @@ from rampgate import (
     StopReason,
     WaitingForIsolation,
     WaitingForSibling,
+    Warn,
     decide,
     dump_state,
     load_state,
@@ -57,6 +59,28 @@ def test_mark_stable_above_headroom_vacates_the_newest_stable_job() -> None:
     assert vacates(dec) == ["b"]
     (stop,) = [a for a in dec.actions if isinstance(a, Stop)]  # type: ignore[attr-defined]
     assert stop.reason is StopReason.PREEMPT
+
+
+def test_a_forced_job_is_never_vacated_and_overcommitted_stays_visible() -> None:
+    d = running(Driver(config=FAST), "a", 50, stable=True)
+    d.submit("b", force=True).start("b").started("b").observe(1.0, "b", vram=49.5)
+    dec = decide_fast(d)  # b becomes STABLE: 57.5 + 56.9 reserved, b is the newest STABLE job
+    assert vacates(dec) == []
+    assert any(
+        isinstance(a, Warn) and isinstance(a.warning, Overcommitted)
+        for a in dec.actions  # type: ignore[attr-defined]
+    )
+    # A non-forced newest job is still the victim.
+    other = running(Driver(config=FAST), "a", 50, stable=True)
+    running(other, "c", 49.5, stable=False)
+    assert vacates(decide_fast(other)) == ["c"]
+
+
+def test_forced_jobs_are_not_part_of_rule_vs_load_or_count() -> None:
+    # a (60) is the last non-forced job: forced f (45) neither adds to U_d nor lets a be vacated.
+    d = running(Driver(config=FAST), "a", 60, stable=True)
+    d.submit("f", force=True).start("f").started("f").observe(1.0, "f", vram=45)
+    assert vacates(decide_fast(d)) == []
 
 
 def test_below_headroom_nothing_is_vacated() -> None:

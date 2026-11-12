@@ -419,9 +419,11 @@ def check_i18(tick: Tick, cfg: Config = CFG) -> None:
     for action in tick.decision.actions:
         if isinstance(action, Stop) and action.vacate:
             assert work.jobs[action.job_id].state is JobState.STABLE, action.job_id
+            assert not work.jobs[action.job_id].job.force, action.job_id
         work = reduce(work, action, cfg)
     after = tick.after
-    for d in managed_changes(tick.decision.actions):
+    forced = frozenset(j for j, rt in after.jobs.items() if rt.job.force)
+    for d in managed_changes(tick.decision.actions, forced):
         if d not in after.devices:
             continue
         ds = after.devices[d]
@@ -429,6 +431,7 @@ def check_i18(tick: Tick, cfg: Config = CFG) -> None:
             rt
             for rt in after.jobs_on(d)
             if rt.state in (JobState.STARTING, JobState.WARMING, JobState.STABLE)
+            and not rt.job.force
         ]
         load = ds.foreign_at(tick.now, cfg.foreign_window_s)
         for rt in running:
@@ -806,6 +809,47 @@ def test_i15_exempts_a_candidate_waiting_for_a_sibling() -> None:
         check_starts(tick, policy, cfg, history=True)
 
 
+def _forced_vacate_case() -> tuple[Scenario, OrderingPolicy]:
+    """Found by hypothesis (nightly) in round 2; it predates round 2 (reproduced on 7939e8b).
+    j2 is STABLE on a 100 GiB device and its reservation grows to ~98 (UpdateReservation);
+    Rule V, before admission, sees one job and vacates nothing; the forced j1 then starts in
+    the same tick, and I18 (as written then) failed. Forced jobs are now left out of Rule V."""
+
+    def spiky(base: int, spike: int, every: float, duration: float) -> Spiky:
+        return Spiky(
+            base=Resources(vram=base),
+            spike=Resources(vram=spike),
+            every_s=every,
+            duration_s=duration,
+            checkpoint_every_s=5.0,
+        )
+
+    def job(i: int, w: Spiky, at: float, *, force: bool = False) -> SimJob:
+        return SimJob(Job(f"j{i}", {"gpu:0": None}, force=force), w, at)
+
+    jobs = (
+        job(0, spiky(1, 1, 10.0, 10.0), 0.0),
+        job(1, spiky(1, 1, 10.0, 10.0), 1.0, force=True),
+        job(2, spiky(3, 95, 11.0, 12.0), 0.0),
+        job(3, spiky(1, 1, 10.0, 10.0), 0.0),
+    )
+    devices = (Device("gpu:0", Resources(vram=100)),)
+    scenario = Scenario(devices, jobs, foreign={"gpu:0": Resources(vram=0.2)}, seed=0)
+    return scenario, FifoPolicy(strict=False)
+
+
+FORCED_VACATE_CASE = _forced_vacate_case()
+
+
+def test_forced_job_starting_after_rule_v_does_not_violate_i18() -> None:
+    scenario, policy = FORCED_VACATE_CASE
+    cfg = config_for(scenario)
+    trace = run(scenario, policy)
+    for tick in trace.ticks:
+        check_i18(tick, cfg)
+    assert all(rt.state in TERMINAL_STATES for rt in trace.final.jobs.values())
+
+
 def test_capped_charge_runs_alone_and_the_invariants_hold() -> None:
     scenario, policy = CAPPED_CASE
     trace = run(scenario, policy)
@@ -841,6 +885,7 @@ def test_isolation_hold_takes_precedence_over_head_of_line_hold() -> None:
 @example(CAPPED_CASE)
 @example(SIBLING_HOLD_CASE)
 @example(SIBLING_HELD_CASE)
+@example(FORCED_VACATE_CASE)
 def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) -> None:
     scenario, policy = case
     cfg = config_for(scenario)

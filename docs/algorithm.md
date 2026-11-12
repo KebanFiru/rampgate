@@ -45,7 +45,7 @@ An OOM exit grows the estimate from the room the job actually had at the OOM: by
 
 ## Rule V: vacate
 
-When a `MarkStable` or `UpdateReservation` pushes a device's managed load above `capacity × (1 − vacate_headroom)`, rampgate stops the most recently admitted **STABLE** job (never the last job on the device) and re-queues it (`Requeue(VACATED)`). Preempting a STABLE job is cheap: it has finished growing. On real hardware, its memory was back about 0.15 s after it exited.
+When a `MarkStable` or `UpdateReservation` pushes a device's managed load above `capacity × (1 − vacate_headroom)`, rampgate stops the most recently admitted **STABLE** job (never the last job on the device) and re-queues it (`Requeue(VACATED)`). **Forced jobs** (`force=True`) are left out: the user started them without a capacity check and accepts the risk. They are not part of the load Rule V measures, not counted in "the last job on the device", never chosen as victims, and their own `MarkStable`/`UpdateReservation` does not trigger Rule V. `Overcommitted` is still raised, so the overload stays visible, and `force` still never skips Rule P. Preempting a STABLE job is cheap: it has finished growing. On real hardware, its memory was back about 0.15 s after it exited.
 
 ## Isolation retry
 
