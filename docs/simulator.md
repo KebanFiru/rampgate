@@ -24,5 +24,5 @@ On real hardware, OOMs, sampling and latency behave somewhat differently; see [R
 ## Running
 
 - `simulate(scenario, policy, config=..., estimator=..., admission=..., max_time=...)` returns a `Trace` with every tick's events, snapshot, decision and state, and the executor's ground truth. `restart_at` and `downtime` test dump/load and reconciliation.
-- `run(scenario, strategy, policy=...)` returns a `Report`: makespan, OOM counts (first-contact separately), lost work, utilization, queue waits.
+- `run(scenario, strategy, policy=...)` returns a `Report`: makespan, OOM counts (first-contact separately), lost work, utilization, queue waits, and the **near-miss metric** (report only, never a gate): the run's minimum true headroom `(C − true total) / C` over ticks, devices and dimensions, evaluated before OOM resolution (negative when a tick overflows), also in GiB of `vram`, and the number of near-miss ticks (headroom below 1 % of `C` in some dimension). `benchmarks/run.py` reports per scenario and row the median minimum headroom, the number of runs below 1 %, the sum of near-miss ticks and the number of Rule V vacates.
 - The baselines `GreedyFree`, `DeclaredReservation` and `Serial` run on the same Engine and differ only in admission.

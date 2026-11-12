@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from rampgate.actions import Overcommitted, Requeue, RequeueReason, Start, Warn
+from rampgate.actions import Overcommitted, Requeue, RequeueReason, Start, Stop, Warn
 from rampgate.estimators import Estimator, HistoryEstimator, InMemoryHistoryStore, NullEstimator
 from rampgate.events import JobExited, JobSubmitted
 from rampgate.model import DeviceId, ExitKind, JobId, JobState, State
@@ -49,6 +49,14 @@ class Report:
     - ``vacated``: Rule V vacates (``Requeue(VACATED)`` actions).
     - ``isolation_wait_s``: summed over isolation retries, the time from the OOM requeue to
       the next ``Start`` (to the end of the run if it never started).
+    - ``min_headroom``: the smallest true headroom ``(C - true total) / C`` of the run, over
+      ticks, devices and dimensions, before OOM resolution (negative when a tick overflows);
+      ``min_headroom_vram``: the same for ``vram`` in the scenario's unit (GiB in the
+      benchmark), None without a ``vram`` device. ``near_miss_ticks``: ticks (summed over
+      devices) with a headroom below 1 % of ``C`` in some dimension. Report only, never a
+      gate; present for every strategy, baselines included.
+    - ``vacate_stops``: ``Stop(vacate=True)`` actions (Rule V), which also counts a vacated
+      job that finished during its grace period; ``vacated`` counts ``Requeue(VACATED)``.
     - ``overcommitted_warnings``: ``Warn(Overcommitted)`` actions (a v0.2 roadmap note).
     """
 
@@ -70,6 +78,10 @@ class Report:
     vacated: int = 0
     isolation_wait_s: float = 0.0
     overcommitted_warnings: int = 0
+    min_headroom: float = 1.0
+    min_headroom_vram: float | None = None
+    near_miss_ticks: int = 0
+    vacate_stops: int = 0
 
     @property
     def censored(self) -> bool:
@@ -100,6 +112,10 @@ class Report:
             "vacated": self.vacated,
             "isolation_wait_s": self.isolation_wait_s,
             "overcommitted_warnings": self.overcommitted_warnings,
+            "min_headroom": self.min_headroom,
+            "min_headroom_vram": self.min_headroom_vram,
+            "near_miss_ticks": self.near_miss_ticks,
+            "vacate_stops": self.vacate_stops,
         }
 
     @property
@@ -176,7 +192,7 @@ def report(trace: Trace, scenario: Scenario, *, isolation: bool = False) -> Repo
     started: dict[JobId, float] = {}
     first_contact: Counter[FirstContact] = Counter()
     answered: dict[tuple[JobId, int], frozenset[DeviceId]] = {}
-    vacated = overcommitted = 0
+    vacated = overcommitted = vacate_stops = 0
     isolating: dict[JobId, float] = {}
     isolation_wait = 0.0
     before = State.initial(scenario.devices)
@@ -190,6 +206,8 @@ def report(trace: Trace, scenario: Scenario, *, isolation: bool = False) -> Repo
                     isolating.setdefault(action.job_id, tick.now)
             elif isinstance(action, Start) and action.job_id in isolating:
                 isolation_wait += tick.now - isolating.pop(action.job_id)
+            elif isinstance(action, Stop) and action.vacate:
+                vacate_stops += 1
             elif isinstance(action, Warn) and isinstance(action.warning, Overcommitted):
                 overcommitted += 1
         for event in tick.events:
@@ -246,6 +264,12 @@ def report(trace: Trace, scenario: Scenario, *, isolation: bool = False) -> Repo
         vacated=vacated,
         isolation_wait_s=isolation_wait + sum(end - t for t in isolating.values()),
         overcommitted_warnings=overcommitted,
+        min_headroom=min([*world.min_headroom.values(), 1.0]),
+        min_headroom_vram=min(
+            (v for v in world.min_headroom_vram.values() if v is not None), default=None
+        ),
+        near_miss_ticks=sum(world.near_miss_ticks.values()),
+        vacate_stops=vacate_stops,
     )
 
 

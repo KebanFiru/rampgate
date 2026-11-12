@@ -47,6 +47,20 @@ def _row(scenario: str, strategy: str, seed: int, **metrics: Any) -> dict[str, A
     return keys | base | metrics
 
 
+def test_near_miss_table_is_report_only(bench: Any) -> None:
+    runs = [
+        _row(
+            "b_mixed", "GreedyFree", s, min_headroom=h, min_headroom_vram=h * 80, near_miss_ticks=n
+        )
+        | {"vacate_stops": 0}
+        for s, h, n in ((0, -0.1, 4), (1, 0.005, 2), (2, 0.3, 0))
+    ]
+    text = "\n".join(bench.near_miss_table(runs, ("main",)))
+    assert "| b_mixed | GreedyFree | 0.0050 | 0.40 | 2 / 3 | 6 | 0 |" in text
+    failures, _ = bench.check(runs, min_seeds=1)
+    assert not any("headroom" in f for f in failures)
+
+
 def test_check_flags_non_first_contact_ooms_and_weak_baselines(bench: Any) -> None:
     runs = [
         _row("b_mixed", "Probation", 0, oom_count=3, first_contact_ooms=2),

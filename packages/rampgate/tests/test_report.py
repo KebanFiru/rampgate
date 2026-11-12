@@ -86,6 +86,9 @@ def test_oom_lost_work_is_the_rollback_to_the_last_checkpoint() -> None:
     # began at 1, died at 26: 25 s elapsed, checkpoint at 20 s, 5 s * 2 steps/s lost.
     assert stats.lost_work_step_s == pytest.approx(10)
     assert stats.max_overcommit[GPU.id] == pytest.approx(1.0)  # 200 on 100
+    assert stats.min_headroom[GPU.id] == pytest.approx(-1.0)  # measured before the kill
+    assert stats.min_headroom_vram[GPU.id] == pytest.approx(-100.0)
+    assert stats.near_miss_ticks[GPU.id] >= 1
     assert stats.timeline == (
         TimelineEntry(1.0, "a", 1, "start"),
         TimelineEntry(26.0, "a", 1, "OOM", GPU.id),
@@ -171,6 +174,24 @@ def test_report_on_a_tiny_scenario() -> None:
     metrics = rep.metrics()
     assert metrics["completed"] == 2
     assert metrics["makespan"] == rep.makespan
+
+
+def test_near_miss_metric_sees_a_run_that_barely_fits() -> None:
+    """99.5 of 100 never OOMs, but the true headroom is 0.5 %: a near miss (report only)."""
+    scenario = Scenario((GPU,), (SimJob(Job("a", {GPU.id: None}), flat(99.5, duration=50)),))
+    rep = report(simulate(scenario, FifoPolicy(), config=FAST), scenario)
+    assert rep.oom_count == 0
+    assert rep.min_headroom == pytest.approx(0.005)
+    assert rep.min_headroom_vram == pytest.approx(0.5)
+    assert rep.near_miss_ticks > 0
+    metrics = rep.metrics()
+    assert metrics["min_headroom"] == rep.min_headroom
+    assert metrics["near_miss_ticks"] == rep.near_miss_ticks
+    assert "vacate_stops" in metrics
+    roomy = Scenario((GPU,), (SimJob(Job("a", {GPU.id: None}), flat(40, duration=50)),))
+    easy = report(simulate(roomy, FifoPolicy(), config=FAST), roomy)
+    assert easy.min_headroom == pytest.approx(0.6)
+    assert easy.near_miss_ticks == 0
 
 
 def test_report_censors_runs_cut_at_max_time() -> None:

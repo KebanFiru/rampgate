@@ -14,7 +14,10 @@ from rampgate.model import Device, DeviceId, ExitKind, Job, JobId, StopReason
 from rampgate.resources import Resources
 from rampgate.sim.workloads import Workload
 
-__all__ = ["ForeignLoad", "SimExecutor", "TimelineEntry", "WorldStats"]
+__all__ = ["NEAR_MISS", "ForeignLoad", "SimExecutor", "TimelineEntry", "WorldStats"]
+
+# A tick is a near miss when the true headroom is below this share of capacity (report only).
+NEAR_MISS = 0.01
 
 # Constant foreign load, or a step schedule: the last ``(t, usage)`` with ``t <= now``.
 ForeignLoad = Resources | Sequence[tuple[float, Resources]]
@@ -44,6 +47,14 @@ class WorldStats:
     - ``usage_s``: per device, job usage integrated over time (foreign excluded).
     - ``max_overcommit``: per device, the largest ``(F + sum(usage) - C) / C``
       in any dimension, measured before OOM kills resolve it (0 if never over).
+    - ``min_headroom``: per device, the smallest ``(C - true total) / C`` over every
+      ``advance`` and every dimension with capacity, where the true total is foreign load plus
+      the true usage of the running processes, evaluated before OOM kills resolve it
+      (negative in an overflowing tick). Near misses that OOM counts do not show.
+    - ``min_headroom_vram``: per device, the smallest ``C - true total`` of ``vram`` in the
+      device's own unit (GiB in the benchmark); None for a device without ``vram``.
+    - ``near_miss_ticks``: per device, the number of ``advance`` calls whose headroom was
+      below ``NEAR_MISS`` (1 % of ``C``) in some dimension, overflowing ticks included.
     - ``observed_until``: the last ``advance`` time.
     """
 
@@ -53,6 +64,9 @@ class WorldStats:
     max_overcommit: Mapping[DeviceId, float]
     timeline: tuple[TimelineEntry, ...]
     observed_until: float | None
+    min_headroom: Mapping[DeviceId, float] = field(default_factory=dict)
+    min_headroom_vram: Mapping[DeviceId, float | None] = field(default_factory=dict)
+    near_miss_ticks: Mapping[DeviceId, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -120,6 +134,9 @@ class SimExecutor:
         self.lost_work_step_s = 0.0
         self.usage_s: dict[DeviceId, Resources] = {d: Resources() for d in self.devices}
         self.max_overcommit: dict[DeviceId, float] = dict.fromkeys(self.devices, 0.0)
+        self.min_headroom: dict[DeviceId, float] = dict.fromkeys(self.devices, math.inf)
+        self.min_headroom_vram: dict[DeviceId, float | None] = dict.fromkeys(self.devices)
+        self.near_miss_ticks: dict[DeviceId, int] = dict.fromkeys(self.devices, 0)
         self.timeline: list[TimelineEntry] = []
         self._last_t: float | None = None
 
@@ -143,7 +160,24 @@ class SimExecutor:
             dict(self.max_overcommit),
             tuple(self.timeline),
             self._last_t,
+            dict(self.min_headroom),
+            dict(self.min_headroom_vram),
+            dict(self.near_miss_ticks),
         )
+
+    def _headroom(self, d: DeviceId, total: Resources, cap: Resources) -> None:
+        low = math.inf
+        for dim, c in cap.items():
+            if c > 0:
+                low = min(low, (c - total[dim]) / c)
+        if low < math.inf:
+            self.min_headroom[d] = min(self.min_headroom[d], low)
+            if low < NEAR_MISS:
+                self.near_miss_ticks[d] += 1
+        if cap["vram"] > 0:
+            gap = cap["vram"] - total["vram"]
+            known = self.min_headroom_vram[d]
+            self.min_headroom_vram[d] = gap if known is None else min(known, gap)
 
     def _discard(self, proc: _Proc, now: float) -> None:
         """A process is killed without an exit report: everything since it began is lost."""
@@ -286,6 +320,7 @@ class SimExecutor:
     def _oom(self, now: float) -> list[Event]:
         events: list[Event] = []
         for d in sorted(self.devices):
+            first = True
             while True:
                 running = [
                     p for p in self.procs.values() if p.began is not None and d in p.job.placement
@@ -294,6 +329,9 @@ class SimExecutor:
                 for p in running:
                     total = total + p.true_usage
                 cap = self.devices[d].capacity
+                if first:  # the near-miss metric: once per tick, before any kill
+                    self._headroom(d, total, cap)
+                    first = False
                 over = total.exceeds(cap)
                 for dim in over:
                     if cap[dim] > 0:

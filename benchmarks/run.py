@@ -69,6 +69,10 @@ METRICS = (
     "vacated",
     "isolation_wait_s",
     "overcommitted_warnings",
+    "min_headroom",
+    "min_headroom_vram",
+    "near_miss_ticks",
+    "vacate_stops",
 )
 GROUPS: dict[str, tuple[Strategy, ...]] = {
     "main": MAIN,
@@ -329,6 +333,41 @@ def table(runs: list[dict[str, Any]], group: str, order: Sequence[str]) -> list[
     return lines
 
 
+NEAR_MISS_SHARE = 0.01  # report only: a run is a near miss when its min headroom is below this
+
+
+def near_miss_table(runs: list[dict[str, Any]], groups: Sequence[str]) -> list[str]:
+    """Per scenario and strategy (report only, never a gate): the median over the seeds of
+    the run's minimum true headroom (share of capacity, and GiB of vram), the number of runs
+    whose minimum headroom is below 1 %, the sum of near-miss ticks, and the Rule V vacates."""
+    rows = by((r for r in runs if r["group"] in groups), "scenario", "strategy")
+    lines = [
+        "True headroom `(C - true total) / C`, the run's minimum over ticks, devices and"
+        " dimensions, before OOM resolution (negative = overflowing). Near-miss ticks:"
+        " ticks with a headroom below 1 % of `C` in some dimension. Report only.",
+        "",
+        "| Scenario | Strategy | Median min headroom | (GiB vram) | Runs with min < 1 % |"
+        " Near-miss ticks (sum) | Rule V vacates (sum) |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for (scenario, name), rs in sorted(rows.items()):
+        if not all("min_headroom" in r for r in rs):
+            continue
+        gib = [float(r["min_headroom_vram"]) for r in rs if r["min_headroom_vram"] is not None]
+        low = sum(1 for r in rs if r["min_headroom"] < NEAR_MISS_SHARE)
+        lines.append(
+            f"| {scenario} | {name} | {median(rs, 'min_headroom'):.4f}"
+            f" | {summarize(gib)[1]:.2f} |"
+            f" {low} / {len(rs)} | {sum(int(r['near_miss_ticks']) for r in rs)}"
+            f" | {sum(int(r['vacate_stops']) for r in rs)} |"
+            if gib
+            else f"| {scenario} | {name} | {median(rs, 'min_headroom'):.4f} | - |"
+            f" {low} / {len(rs)} | {sum(int(r['near_miss_ticks']) for r in rs)}"
+            f" | {sum(int(r['vacate_stops']) for r in rs)} |"
+        )
+    return [*lines, ""]
+
+
 def ooms_per_job_table(runs: list[dict[str, Any]], groups: Sequence[str]) -> list[str]:
     """Per scenario and strategy: OOM kills per job -> jobs, summed over the seeds."""
     rows = by((r for r in runs if r["group"] in groups), "scenario", "strategy")
@@ -437,6 +476,7 @@ def results_md(data: dict[str, Any], failures: list[str], notes: list[str]) -> s
         merged = runs + [{**r, "group": "warm"} for r in runs if r["group"] == "main"]
         lines += ["## Cold vs warm history", "", *table(merged, "warm", order)]
     lines += ["## OOMs per job", "", *ooms_per_job_table(runs, ("main", "warm"))]
+    lines += ["## Near misses (report only)", "", *near_miss_table(runs, ("main", "warm"))]
     if "sensitivity" in meta["groups"]:
         lines += ["## Sensitivity", "", *sensitivity_table(runs)]
     if "margins" in meta["groups"]:
