@@ -305,7 +305,7 @@ def check_i22_start(tick: Tick, work: State, action: Start, cfg: Config) -> None
             assert abs(delta[dim] - before[dim] - value) <= 1e-6, ("I22 W", rt.id, d)
 
 
-def check_starts(
+def check_starts(  # noqa: PLR0915 - one check per invariant
     tick: Tick, policy: OrderingPolicy, cfg: Config = CFG, *, history: bool = False
 ) -> None:
     """I2, I3, I9, I10 (resume flag), I15, I17, I19 and I21, replaying the decision on its
@@ -402,6 +402,8 @@ def check_starts(
                     )
                 }
                 for earlier in order[: order.index(rt.id)]:
+                    if isinstance(tick.decision.explanations.get(earlier), WaitingForSibling):
+                        continue  # a sibling hold never closes a device (M1)
                     shared = set(work.jobs[earlier].job.placement) & set(rt.job.placement)
                     shared -= holds_isolation
                     assert not shared or earlier in started, (earlier, rt.id, shared)
@@ -743,6 +745,67 @@ def test_sibling_hold_sees_a_sibling_started_earlier_in_the_same_tick() -> None:
     assert all(rt.state in TERMINAL_STATES for rt in trace.final.jobs.values())
 
 
+def _sibling_held_case() -> tuple[Scenario, OrderingPolicy]:
+    """Found by hypothesis (ci) in round 2; it predates round 2 (7939e8b). Under strict FIFO,
+    j2 waits for its sibling j0 (same template, preempted) with WaitingForSibling; M1 says
+    that hold never closes a device, so the later j5 starts on gpu:0. I15's checker did not
+    exempt sibling-held candidates (it only exempted isolation holders)."""
+
+    def spiky() -> Spiky:
+        return Spiky(
+            base=Resources(vram=1),
+            spike=Resources(vram=1),
+            every_s=10.0,
+            duration_s=10.0,
+            checkpoint_every_s=5.0,
+        )
+
+    def ramp(vram: int, duration: float) -> RampPlateau:
+        return RampPlateau(
+            load_s=1.0,
+            ramp_s=1.0,
+            plateau=Resources(vram=vram),
+            duration_s=duration,
+            checkpoint_every_s=5.0,
+        )
+
+    def job(i: int, w: Any, at: float, fp: tuple[str, ...] = ()) -> SimJob:
+        return SimJob(Job(f"j{i}", {"gpu:0": None}, fingerprint=fp), w, at)
+
+    jobs = (
+        job(0, ramp(71, 10.0), 1.0, ("f0",)),
+        job(1, spiky(), 0.0),
+        job(2, spiky(), 1.0, ("f0",)),
+        job(3, spiky(), 0.0),
+        job(4, ramp(30, 17.0), 0.0),
+        job(5, spiky(), 1.0),
+    )
+    commands = (
+        Command(37.0, PreemptRequested("j0")),
+        Command(0.0, PreemptRequested("j0")),
+    )
+    devices = (Device("gpu:0", Resources(vram=100)),)
+    scenario = Scenario(devices, jobs, commands, foreign={"gpu:0": Resources()}, seed=0)
+    return scenario, FifoPolicy(strict=True)
+
+
+SIBLING_HELD_CASE = _sibling_held_case()
+
+
+def test_i15_exempts_a_candidate_waiting_for_a_sibling() -> None:
+    scenario, policy = SIBLING_HELD_CASE
+    cfg = config_for(scenario)
+    trace = run(scenario, policy)
+    held = [
+        t.now
+        for t in trace.ticks
+        if any(isinstance(e, WaitingForSibling) for e in t.decision.explanations.values())
+    ]
+    assert held  # the case does exercise the sibling hold
+    for tick in trace.ticks:
+        check_starts(tick, policy, cfg, history=True)
+
+
 def test_capped_charge_runs_alone_and_the_invariants_hold() -> None:
     scenario, policy = CAPPED_CASE
     trace = run(scenario, policy)
@@ -777,6 +840,7 @@ def test_isolation_hold_takes_precedence_over_head_of_line_hold() -> None:
 @example(DEADLOCK_CASE)
 @example(CAPPED_CASE)
 @example(SIBLING_HOLD_CASE)
+@example(SIBLING_HELD_CASE)
 def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) -> None:
     scenario, policy = case
     cfg = config_for(scenario)
