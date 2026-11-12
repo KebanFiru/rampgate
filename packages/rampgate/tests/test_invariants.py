@@ -58,7 +58,7 @@ from rampgate import (
     warning_key,
 )
 from rampgate import DeviceObserved as DeviceObs
-from rampgate.decide import managed_changes, managed_load
+from rampgate.decide import PROBATION, Admission, managed_changes, managed_load
 from rampgate.explain import (
     BlockedByForeignUsage,
     DeviceHeldFor,
@@ -409,6 +409,34 @@ def check_starts(  # noqa: PLR0915 - one check per invariant
                     assert not shared or earlier in started, (earlier, rt.id, shared)
             started.append(rt.id)
         work = reduce(work, action, cfg)
+
+
+def check_i23(
+    tick: Tick,
+    policy: OrderingPolicy,
+    cfg: Config = CFG,
+    admission: Admission = PROBATION,
+) -> None:
+    """I23 (batch = sequential), at every tick: the ``Start``s of ``decide`` on the tick's
+    snapshot equal, in order and in every field, those of the sequential run: apply the
+    non-``Start`` actions, then repeatedly ``decide`` on the resulting state (same estimator
+    facts) and apply only its first ``Start``. Catches state derived once per tick."""
+    snap = tick.snapshot
+    batch = list(decide(snap, tick.now, cfg, policy, admission).actions)
+    batch_starts = [a for a in batch if isinstance(a, Start)]
+    state = snap.state
+    for action in batch:
+        if not isinstance(action, Start):
+            state = reduce(state, action, cfg)
+    sequential: list[Start] = []
+    for _ in range(len(snap.state.jobs) + 1):
+        again = decide(replace(snap, state=state), tick.now, cfg, policy, admission)
+        first = next((a for a in again.actions if isinstance(a, Start)), None)
+        if first is None:
+            break
+        sequential.append(first)
+        state = reduce(state, first, cfg)
+    assert sequential == batch_starts, ("I23", tick.now, batch_starts, sequential)
 
 
 def check_i18(tick: Tick, cfg: Config = CFG) -> None:
@@ -901,6 +929,7 @@ def test_invariants_hold_in_simulation(case: tuple[Scenario, OrderingPolicy]) ->
         check_explained(tick)
         check_i16(tick, raised)
         check_i20(tick, cfg)
+        check_i23(tick, policy, cfg)
         for state in (tick.snapshot.state, tick.after):
             check_i22_accounting(state, tick.now, cfg)
             check_i1(state, cfg)

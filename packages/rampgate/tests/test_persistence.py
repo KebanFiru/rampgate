@@ -58,6 +58,7 @@ from test_invariants import (
     check_i1,
     check_i16,
     check_i20,
+    check_i23,
     check_starts,
     scenarios,
 )
@@ -563,6 +564,7 @@ def test_restart_with_downtime_reconciles_and_finishes(
         check_explained(tick)
         check_i16(tick, raised)
         check_i20(tick)
+        check_i23(tick, policy)
     final = trace.final
     stuck = {
         j: (rt.state, rt.attempt, trace.ticks[-1].decision.explanations.get(j))
