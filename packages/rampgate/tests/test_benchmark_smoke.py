@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -39,6 +40,54 @@ def test_one_seed_run_writes_results_and_passes_the_check(bench: Any, tmp_path: 
     }
     assert data["strategies"]["Probation"]["config"]["probation"] == "untrusted_only"
     assert "## Main" in (tmp_path / "results.md").read_text()
+    manifest = json.loads((tmp_path / "manifest.json").read_text())  # --check writes one
+    assert manifest["argv"][1:] == argv
+    for key in (
+        "git_commit",
+        "dirty",
+        "tag",
+        "tag_commit",
+        "python",
+        "uv_lock_sha256",
+        "seeds",
+        "started_at",
+        "finished_at",
+        "files",
+    ):
+        assert key in manifest
+    assert manifest["seeds"] == {"run": [0, 0], "warm_store": [10_000, 10_000]}
+    assert manifest["started_at"] <= manifest["finished_at"]
+    assert manifest["started_at"].endswith("Z")
+    assert {"results.json", "results.md"} <= set(manifest["files"])
+    for name, digest in manifest["files"].items():
+        assert hashlib.sha256((tmp_path / name).read_bytes()).hexdigest() == digest
+    assert len(manifest["uv_lock_sha256"]) == 64
+
+
+def test_manifest_is_only_written_for_gated_or_tagged_runs(bench: Any, tmp_path: Path) -> None:
+    argv = ["--seeds", "1", "--groups", "main", "--scenarios", "a_small", "--no-plots"]
+    argv += ["--strategies", "Serial", "--jobs", "1", "--out", str(tmp_path)]
+    assert bench.main(argv) == 0
+    assert not (tmp_path / "manifest.json").exists()
+
+
+def test_a_tagged_run_refuses_a_dirty_tree_or_a_tag_that_is_not_head(
+    bench: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fake(status: str, tagged: str) -> Any:
+        def git_out(*cmd: str) -> str:
+            if cmd[0] == "status":
+                return status
+            return "aaa" if cmd == ("rev-parse", "HEAD") else tagged
+
+        return git_out
+
+    argv = ["--seeds", "1", "--tag", "bench-freeze-9", "--out", str(tmp_path), "--no-plots"]
+    for status, tagged in ((" M x.py", "aaa"), ("", "bbb")):
+        monkeypatch.setattr(bench, "git_out", fake(status, tagged))
+        with pytest.raises(SystemExit):
+            bench.main(argv)
+        assert not (tmp_path / "results.json").exists()
 
 
 def _row(scenario: str, strategy: str, seed: int, **metrics: Any) -> dict[str, Any]:

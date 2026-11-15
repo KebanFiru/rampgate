@@ -252,6 +252,10 @@ Until 2026-10-28 the protocol required pushing the tag to GitHub before its run.
 
 *After the first push (2026-10-30):* a trailer line was removed from every commit message ([History rewrites](#history-rewrites)); no tree changed.
 
+## Reproducing a run
+
+A held-out run (`--tag`) and a gated development run (`--check`) write `manifest.json` next to `results.json`: the exact arguments (`argv`), the commit, the tag name and its commit, whether the tree was dirty, the Python version, the SHA-256 of `uv.lock`, the seed ranges (run seeds and warm-store seeds, `+ 10000`), UTC start and end timestamps and the SHA-256 of every file the run wrote (`results.json`, `results.md`, plots). `--tag` refuses to start on a dirty tree or when the tag does not point at HEAD. A run without a manifest is not reported as a held-out or gated result. (Freeze 2's held-out invocation was not recorded, so its runs cannot be re-executed with certainty.)
+
 ## Determinism after freeze 2
 
 The isolation-precedence fix and the L6 changes (`observe_sample`, `JobNotObserved`, the Rule S usage floor and its warm-up from the floor crossing, state schemas v5 and v6) leave every development-seed benchmark run unchanged. `benchmarks/trace_digest.py` runs every task of the `main`, `warm` and `ablations` groups on seeds 0–49 (3000 runs) and records each run's `results.json` row and the SHA-256 of its per-tick `action_id` sequence. The digest files of the commit before the fix and of each later commit were byte-identical (SHA-256 `9528d6bc8a84bce98447fa8dadbc64eaf79dfff8a0bcc036f66aaa357f31d303`). To reproduce, on each commit:

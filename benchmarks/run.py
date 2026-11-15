@@ -12,6 +12,11 @@ Groups of runs:
 - ``sensitivity``: `MAIN` rows over ``start_delay_s`` x ``checkpoint_s``;
 - ``margins``: `MARGIN_SWEEP`, ``trusted_margin`` x {cold, warm} (reported, not gated).
 
+A held-out run (``--tag``) and a gated one (``--check``) also write ``manifest.json`` next to
+the results: the exact arguments, commit, tag, Python, ``uv.lock`` hash, seed ranges, UTC
+timestamps and the SHA-256 of every file the run wrote. ``--tag`` refuses to run on a dirty
+tree or when the tag does not point at HEAD.
+
 The output depends only on the code and the arguments (no timestamps), so a
 rerun reproduces ``results.json`` byte for byte.
 """
@@ -20,12 +25,15 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
+import hashlib
 import json
 import math
 import os
 import platform
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -263,6 +271,66 @@ def git_tag() -> str | None:
         ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def utc_now() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def git_out(*cmd: str) -> str | None:
+    try:
+        return subprocess.run(
+            ["git", *cmd], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def tag_error(tag: str) -> str | None:
+    """Why a held-out run on ``tag`` must not start: a dirty tree, or a tag that does not
+    point at HEAD (the manifest would not describe the code that ran)."""
+    if git_out("status", "--porcelain", "--untracked-files=no"):
+        return "the working tree is dirty; a run with --tag needs the tagged code exactly"
+    head, tagged = git_out("rev-parse", "HEAD"), git_out("rev-parse", f"{tag}^{{commit}}")
+    if head is None or tagged is None:
+        return f"cannot resolve HEAD and tag {tag!r} with git"
+    if head != tagged:
+        return f"tag {tag!r} points at {tagged}, not at HEAD ({head})"
+    return None
+
+
+def manifest_json(
+    args: argparse.Namespace,
+    argv: Sequence[str],
+    started: str,
+    finished: str,
+    written: Sequence[Path],
+) -> dict[str, Any]:
+    """The run manifest (a held-out run, or a gated one with --check): everything needed to
+    re-execute the run and to check its result files."""
+    tag = args.tag or git_tag()
+    lock = Path(__file__).resolve().parent.parent / "uv.lock"
+    first, n = args.seed_start, args.seeds
+    return {
+        "argv": [sys.argv[0], *argv],
+        "git_commit": args.commit or git_out("rev-parse", "HEAD") or "unknown",
+        "dirty": bool(git_out("status", "--porcelain", "--untracked-files=no")),
+        "tag": tag,
+        "tag_commit": git_out("rev-parse", f"{tag}^{{commit}}") if tag else None,
+        "python": platform.python_version(),
+        "uv_lock_sha256": sha256(lock) if lock.exists() else None,
+        "seeds": {
+            "run": [first, first + n - 1],
+            "warm_store": [first + WARM_SEED_OFFSET, first + n - 1 + WARM_SEED_OFFSET],
+        },
+        "started_at": started,
+        "finished_at": finished,
+        "files": {p.name: sha256(p) for p in sorted(written)},
+    }
 
 
 def results_json(args: argparse.Namespace, runs: list[dict[str, Any]]) -> dict[str, Any]:
@@ -509,6 +577,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("docs/benchmark"))
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 1)
     args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    manifest = args.check or bool(args.tag)
+    if args.tag and (problem := tag_error(args.tag)) is not None:
+        parser.error(problem)
+    started = utc_now()
+    began = time.time()
 
     todo = tasks(args)
     print(f"{len(todo)} runs on {args.jobs} processes", file=sys.stderr)
@@ -527,6 +601,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         from plots import plot_all  # noqa: PLC0415 - matplotlib: the `bench` group
 
         plot_all(data, args.out)
+    if manifest:  # a run without a manifest is not reported as a held-out or gated result
+        written = [
+            p
+            for p in args.out.iterdir()
+            if p.is_file() and p.name != "manifest.json" and p.stat().st_mtime >= began - 1
+        ]
+        (args.out / "manifest.json").write_text(
+            json.dumps(manifest_json(args, raw_argv, started, utc_now(), written), indent=1) + "\n"
+        )
     for note in notes:
         print(note, file=sys.stderr)
     for failure in failures:
