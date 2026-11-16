@@ -194,3 +194,17 @@ def test_a_trusted_candidate_is_admitted_with_its_charge_not_its_raw_estimate(
     compared by its raw estimate while every earlier one was charged ``E * margin``."""
     trace = _warm_trace(scenario, seed, monkeypatch)
     assert not _starts_next_to(trace, late, early, device)
+
+
+def test_b_a_trusted_start_with_three_observations_is_charged_the_allocator_quantum(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Core-fix round 2 (B), `Probation (warm)`, f_family_misspec50 seed 0: at t = 2363 f04
+    (three observations, E = 22.299) fits gpu:0 on ``E * margin`` alone (23.414 <= free 24.780)
+    but not once ``Device.alloc_granularity`` is charged (25.414). The (A)-only trajectory
+    starts it; with q_d it waits (f10 starts in its place). Up to t = 2362 both trajectories
+    take the same actions on the same device state."""
+    trace = _warm_trace("f_family_misspec50", 0, monkeypatch)
+    tick = next(t for t in trace.ticks if t.now == 2363.0)
+    started = [a.job_id for a in tick.decision.actions if isinstance(a, Start)]
+    assert "f04" not in started
