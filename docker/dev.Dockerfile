@@ -13,4 +13,9 @@ RUN uv python install 3.11 3.12 3.13 \
     && chmod -R a+rX /opt/uv-python \
     && mkdir -p /cache/uv && chmod -R 1777 /cache
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/* \
+    && git config --system --add safe.directory /work
+
 WORKDIR /work
