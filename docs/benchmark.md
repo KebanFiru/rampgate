@@ -254,7 +254,7 @@ Until 2026-10-28 the protocol required pushing the tag to GitHub before its run.
 
 ## Reproducing a run
 
-A held-out run (`--tag`) and a gated development run (`--check`) write `manifest.json` next to `results.json`: the exact arguments (`argv`), the commit, the tag name and its commit, whether the tree was dirty, the Python version, the SHA-256 of `uv.lock`, the seed ranges (run seeds and warm-store seeds, `+ 10000`), UTC start and end timestamps and the SHA-256 of every file the run wrote (`results.json`, `results.md`, plots). `--tag` refuses to start on a dirty tree or when the tag does not point at HEAD. A run without a manifest is not reported as a held-out or gated result. (Freeze 2's held-out invocation was not recorded, so its runs cannot be re-executed with certainty.)
+A held-out run (`--tag`) and a gated development run (`--check`) write `manifest.json` next to `results.json`: the exact arguments (`argv`), the commit, the tag name and its commit, whether the tree was dirty, the Python version, the SHA-256 of `uv.lock`, the seed ranges (run seeds and warm-store seeds, `+ 10000`), UTC start and end timestamps and the SHA-256 of every file the run wrote (`results.json`, `results.md`, plots). `--tag` refuses to start on a dirty tree or when the tag does not point at HEAD. A gated or held-out run refuses to start when git cannot be queried (the commit and the tree state are never guessed); other runs record `null` for the commit then. A run without a manifest is not reported as a held-out or gated result. (Freeze 2's held-out invocation was not recorded, so its runs cannot be re-executed with certainty.)
 
 ## Determinism after freeze 2
 

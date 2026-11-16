@@ -244,20 +244,13 @@ def seeds(args: argparse.Namespace) -> range:
     return range(args.seed_start, args.seed_start + args.seeds)
 
 
-def git_commit() -> str:
-    try:
-        sha = subprocess.run(
-            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown"
-    return sha + ("-dirty" if dirty else "")
+def git_commit() -> str | None:
+    """HEAD (``-dirty`` if tracked files changed), or None when git cannot be queried."""
+    sha = git_out("rev-parse", "HEAD")
+    status = git_out("status", "--porcelain", "--untracked-files=no")
+    if not sha or status is None:
+        return None
+    return sha + ("-dirty" if status else "")
 
 
 def git_tag() -> str | None:
@@ -290,6 +283,17 @@ def git_out(*cmd: str) -> str | None:
         return None
 
 
+def git_error(commit: str | None) -> str | None:
+    """Why a gated or held-out run must not start: git cannot be queried (``--commit`` does
+    not waive this), or ``--commit`` names another commit than HEAD."""
+    head = git_out("rev-parse", "HEAD")
+    if not head or git_out("status", "--porcelain", "--untracked-files=no") is None:
+        return "git is not available; a gated or held-out run needs the commit and the tree state"
+    if commit and commit != head:
+        return f"--commit {commit} is not HEAD ({head}); a gated or held-out run records HEAD"
+    return None
+
+
 def tag_error(tag: str) -> str | None:
     """Why a held-out run on ``tag`` must not start: a dirty tree, or a tag that does not
     point at HEAD (the manifest would not describe the code that ran)."""
@@ -317,7 +321,7 @@ def manifest_json(
     first, n = args.seed_start, args.seeds
     return {
         "argv": [sys.argv[0], *argv],
-        "git_commit": args.commit or git_out("rev-parse", "HEAD") or "unknown",
+        "git_commit": git_out("rev-parse", "HEAD"),
         "dirty": bool(git_out("status", "--porcelain", "--untracked-files=no")),
         "tag": tag,
         "tag_commit": git_out("rev-parse", f"{tag}^{{commit}}") if tag else None,
@@ -338,7 +342,7 @@ def results_json(args: argparse.Namespace, runs: list[dict[str, Any]]) -> dict[s
     return {
         "meta": {
             "rampgate_version": rampgate.__version__,
-            "git_commit": args.commit or git_commit(),
+            "git_commit": git_commit() if args.check or args.tag else args.commit or git_commit(),
             "tag": args.tag or git_tag(),
             "python": platform.python_version(),
             "seeds": list(seeds(args)),
@@ -525,7 +529,7 @@ def results_md(data: dict[str, Any], failures: list[str], notes: list[str]) -> s
     lines = [
         "# rampgate benchmark results",
         "",
-        f"rampgate {meta['rampgate_version']}, commit `{meta['git_commit']}`,"
+        f"rampgate {meta['rampgate_version']}, commit `{meta['git_commit'] or 'not recorded'}`,"
         f" Python {meta['python']}, seeds {meta['seeds'][0]}-{meta['seeds'][-1]}"
         f" (warm runs pre-filled from seed + {meta['warm_seed_offset']}).",
         f"Simulator: {', '.join(f'{k}={v}' for k, v in meta['sim'].items())}.",
@@ -565,7 +569,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="first seed: 0 = development seeds, 1000*N = held-out set of freeze N",
     )
     parser.add_argument(
-        "--commit", help="commit to record in results.json (when git is not available)"
+        "--commit",
+        help="commit to record in results.json when git is not available (not with --check, --tag)",
     )
     parser.add_argument("--tag", help="git tag to record in results.json (default: HEAD's tag)")
     parser.add_argument("--scenarios", nargs="+", default=list(NAMES), choices=NAMES)
@@ -579,6 +584,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     manifest = args.check or bool(args.tag)
+    if manifest and (problem := git_error(args.commit)) is not None:
+        parser.error(problem)
     if args.tag and (problem := tag_error(args.tag)) is not None:
         parser.error(problem)
     started = utc_now()

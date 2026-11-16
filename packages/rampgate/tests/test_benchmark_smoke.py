@@ -24,7 +24,27 @@ def bench() -> Any:
         sys.path.remove(str(BENCH))
 
 
-def test_one_seed_run_writes_results_and_passes_the_check(bench: Any, tmp_path: Path) -> None:
+def _clean_git(bench: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known repository state: HEAD ``aaa``, no tag, a clean tree."""
+
+    def git_out(*cmd: str) -> str | None:
+        if cmd[0] == "status":
+            return ""
+        return "aaa" if cmd == ("rev-parse", "HEAD") else None
+
+    monkeypatch.setattr(bench, "git_out", git_out)
+    monkeypatch.setattr(bench, "git_tag", lambda: None)
+
+
+def _no_git(bench: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bench, "git_out", lambda *cmd: None)
+    monkeypatch.setattr(bench, "git_tag", lambda: None)
+
+
+def test_one_seed_run_writes_results_and_passes_the_check(
+    bench: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clean_git(bench, monkeypatch)
     argv = ["--seeds", "1", "--groups", "main", "--scenarios", "a_small", "--no-plots"]
     argv += ["--check", "--min-seeds", "1", "--jobs", "1", "--out", str(tmp_path)]
     assert bench.main(argv) == 0
@@ -55,6 +75,9 @@ def test_one_seed_run_writes_results_and_passes_the_check(bench: Any, tmp_path: 
         "files",
     ):
         assert key in manifest
+    assert manifest["git_commit"] == "aaa"
+    assert manifest["dirty"] is False
+    assert data["meta"]["git_commit"] == "aaa"
     assert manifest["seeds"] == {"run": [0, 0], "warm_store": [10_000, 10_000]}
     assert manifest["started_at"] <= manifest["finished_at"]
     assert manifest["started_at"].endswith("Z")
@@ -88,6 +111,34 @@ def test_a_tagged_run_refuses_a_dirty_tree_or_a_tag_that_is_not_head(
         with pytest.raises(SystemExit):
             bench.main(argv)
         assert not (tmp_path / "results.json").exists()
+
+
+@pytest.mark.parametrize("gate", [["--check"], ["--tag", "bench-freeze-9"]])
+def test_a_gated_or_held_out_run_refuses_to_start_without_git(
+    bench: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gate: list[str]
+) -> None:
+    _no_git(bench, monkeypatch)
+    argv = ["--seeds", "1", "--groups", "main", "--scenarios", "a_small", "--no-plots"]
+    argv += ["--jobs", "1", "--out", str(tmp_path), "--commit", "abc123", *gate]
+    with pytest.raises(SystemExit) as exc:
+        bench.main(argv)  # --commit does not waive it
+    assert exc.value.code == 2
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_plain_run_without_git_records_null_not_a_guess(
+    bench: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_git(bench, monkeypatch)
+    argv = ["--seeds", "1", "--groups", "main", "--scenarios", "a_small", "--no-plots"]
+    argv += ["--strategies", "Serial", "--jobs", "1", "--out", str(tmp_path)]
+    assert bench.main(argv) == 0
+    meta = json.loads((tmp_path / "results.json").read_text())["meta"]
+    assert meta["git_commit"] is None
+    assert meta["tag"] is None
+    assert not (tmp_path / "manifest.json").exists()
+    assert bench.main([*argv, "--commit", "abc123"]) == 0  # --commit still supplies it
+    assert json.loads((tmp_path / "results.json").read_text())["meta"]["git_commit"] == "abc123"
 
 
 def _row(scenario: str, strategy: str, seed: int, **metrics: Any) -> dict[str, Any]:
