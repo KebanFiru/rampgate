@@ -6,6 +6,8 @@ Simulated GPU cluster, six scenarios ([Simulator](simulator.md)): (a) small jobs
 
 Each table comes from a single run on **held-out seeds**, made once on a frozen git tag. The numbers are generated from the committed `results.json` (`docs/benchmark/freeze-N/heldout/` in the repository), which also holds the ablation, sensitivity and `trusted_margin` tables and the plots. The pre-registration of both freezes is kept in a private design document; see [Methodology](#methodology).
 
+Freeze 1 and freeze 2 were recorded under simulator v1 (observation noise also decided OOMs). They are not comparable one-to-one with the development numbers from simulator v2, which are reported [below](#development-result-after-round-2-simulator-v2). Development seeds under v2 are not held-out; freeze 3 (held-out) has not been run.
+
 ## Summary: the price of safety
 
 Freeze 2, held-out set 2 (seeds 2000–2019), from `docs/benchmark/freeze-2/heldout/results.json`. Ratios are per seed (each strategy on the same seed), shown as median [Q1–Q3] over the 20 seeds. Freeze 1 failed its gates and stays the primary result (below). This summary describes the configuration that passed.
@@ -165,11 +167,119 @@ Seeds 2000–2019 (20), tag `bench-freeze-2`, commit `974932c` (originally `d810
 
 The Overcommitted warning fires in most runs. This is a known v0.2 issue: admission reserves `E × trusted_margin` while a STABLE job reserves `peak × safety_margin`, so devices look overcommitted on paper at `MarkStable` (v0.2 roadmap).
 
+**Rule V vacate counts may be low.** The counter used for these numbers (and for the `vacated` column of the freeze-2 records) counted `Requeue(VACATED)` and missed vacates whose job ended within the grace period. The stored records cannot be recomputed (no traces are kept), so the frozen numbers stay as recorded. The new `vacate_stops` counts `Stop(vacate=True)`.
+
 **Limitation of (d), under-declared.** In `d_under_declared`, hints affect only the first job of each template (hints are 0.4–0.7 of the true peak; after that the history max is used). This scenario tests under-declaration only in a narrow window. A scenario where hints stay decisive longer is a v0.2 benchmark candidate (v0.2 roadmap).
+
+## Development result after round 2 (simulator v2)
+
+This section is **not a held-out result.** It uses development seeds 0–49. Freeze 3 (held-out) has not been run. Freeze 1 and freeze 2 were recorded under simulator v1 and are not comparable one-to-one with the v2 development numbers below (see [Simulator attribution](#simulator-attribution-v1-vs-v2)); their numbers stay exactly as recorded.
+
+**Gates.** Code `289ad87`, simulator v2, development seeds 0–49, `run.py --groups main warm --check`. The gates **passed**: every full-rampgate row of `main` and `warm` (`Probation`, `Probation (all)`, `Probation (warm)`, `Probation (all, warm)`), all 12 scenarios (the six above and six family scenarios, see [below](#family-scenarios-caveat)), has 0 bug OOMs (`oom_count` − first-contact) and 0 repeat-device OOMs. Sources: [`results.json`](benchmark/dev-round2/results.json), [`results.md`](benchmark/dev-round2/results.md) and [`manifest.json`](benchmark/dev-round2/manifest.json) in `docs/benchmark/dev-round2/` (the manifest holds the SHA-256 of both result files). An earlier run of the same command, made before git was in the dev image, gave byte-identical `results.json` and `results.md` except the commit line.
+
+### How the round came about
+
+Simulator v2 plus the sibling hold (code `e753d35`) had reached 0 bug OOMs on the development seeds. Diagnosing the last bug OOMs of the v1 cells showed that one was a pure v1 artifact and the other three were **near misses** under two mechanisms that do not depend on v1:
+
+- **(A)** Admission checked a trusted candidate's raw estimate `E`, while accounting charged `E × margin`. The last job admitted onto a device therefore had no margin: in one case the true sum was 79.80 GiB on 80.
+- **(B)** Allocator rounding. Three identical rounded observations understate the dispersion of the template: in one case the true sum was exactly 80.00 GiB on 80 (no OOM only because the overflow test is strict).
+
+Fixes (both made before measuring them, pre-registered in the private design document):
+
+- **(A)** One charge function for admission and accounting: `charge = min(E × m + q_d, C − F)` ([Rule A](algorithm.md#rule-a-admission), invariant I22). The cap lets a near-capacity job start alone instead of waiting forever; a job waiting for that gets the explanation `WaitingForExclusiveDevice`. `CapacityExceeded` is still judged on the raw `E` against `C`.
+- **(B)** `Device.alloc_granularity` (`q_d`) is added once to a trusted charge. Derivation (an assumption, not a proven bound): assuming the margin `m` covers the job's continuous variation (`x_new ≤ m · E`), rounding up adds less than one block `q`, so the true peak is below `E × m + q`. `q_d` is a physical allocator parameter, not tuned on results: the simulator's misspec scenarios use their 2 GiB block, the other scenarios 0, and `NvmlProbe` defaults to 20 MiB (sizes taken from the PyTorch caching allocator's segment sizes; **not validated on hardware**). Fragmentation and segment caching on real GPUs are **not** covered by `q_d`.
+
+Also found and fixed in this round: a same-tick sibling-hold bug (I21: the holds were computed once per tick, so a sibling started earlier in the tick did not hold a later candidate); a new invariant I23 (one `decide` call equals the sequential one-`Start`-per-call procedure); and forced jobs are left out of Rule V (I18).
+
+Regression tests: for (A), two replays of development-seed runs; for (B), a replay of `f_family_misspec50` `Probation (warm)` seed 0 at t = 2363, job f04 on `gpu:0` (3 observations, `E` = 22.299 GiB, 24.780 free: the charge is 23.414 without `q_d` and 25.414 with it) and a synthetic unit test. The replay runs the scenario with its `q_d` = 2 GiB and asserts that f04 does not start at t = 2363; with `q_d` forced to 0 it fails (f04 starts). The synthetic test puts two trusted jobs of one template (`E` = 38 GiB, three observations) on an 80 GiB device: with `q_d` = 0 both start (charge 39.9 GiB each, 79.8 ≤ 80); with `q_d` = 2 GiB the second is refused (charge 41.9 GiB).
+
+### Round-2 ablation
+
+Reported, not gated. Simulator v2, sibling hold on, every full-rampgate row of `main` and `warm`, 12 scenarios, seeds 0–49, 2,400 runs per cell. Cells: **base** (`e753d35` behaviour), **control** (final code with (A) and (B) off, which isolates the I21 fix), **A only**, **B only**, **A + B** (the result). Totals over all twelve scenarios and all four rows:
+
+| Cell | Bug OOMs | First-contact OOMs | Repeat-device OOMs | Median makespan (s) | Median wait p95 (s) | Rule V vacates |
+|---|---|---|---|---|---|---|
+| base | 0 | 4,015 | 0 | 5,728 | 2,734 | 1,292 |
+| control | 0 | 4,015 | 0 | 5,728 | 2,734 | 1,292 |
+| A only | 0 | 4,031 | 0 | 5,834 | 2,831 | 1,277 |
+| B only | 0 | 3,979 | 0 | 5,724 | 2,736 | 1,286 |
+| A + B | 0 | 3,991 | 0 | 5,847 | 2,867 | 1,291 |
+
+- Cost of A + B: median makespan +2 %, median wait p95 +5 %, consistent with the pre-registered expectation that the two changes can only remove admissions.
+- Control equals base in all 2,400 runs (decision digests, ignoring the new `Start.foreign` field): the I21 same-tick fix changes no development run.
+- In scenarios with `q_d` = 0, B only equals control and A only equals A + B, run for run, as expected.
+- `Probation (all)` rows are identical in all cells (they have no trusted estimates).
+
+**Digest check of the six original scenarios, `e753d35` vs final code:** 478 of 1,200 runs differ. First divergence, classified: 421 are a trusted candidate admitted with `E ≤ free < charge` that the final code refuses; 3 are the same with the `C − F` cap binding (`d_over_declared`, `Probation`); 0 other. 54 runs (all `Probation (warm)`) have no different decision at all, only `Start.estimate` values that differ by about 1e-3 relative (likely cause, not verified: the warm store is filled by a warm-up run of the same code, so history estimates move slightly). For `f_family` and `f_family_asc`, 158 of 400 runs differ: 155 the same refusal type, 3 estimate-value-only (likely the same cause, not verified).
+
+### Near-miss metric
+
+New, report-only (never a gate), for every row including the baselines ([Simulator](simulator.md#running)). Per run: the minimum true headroom `(C − true total) / C` before OOM resolution, and the ticks with headroom below 1 % of `C`. On the final code, the original six scenarios have a median minimum headroom of 14–21 % depending on the row. The family scenarios have a median of about −0.7 % (negative means a tick that overflowed): these are first-contact OOMs, where unknown jobs are probed on purpose, not bug OOMs.
+
+### Simulator attribution (v1 vs v2)
+
+Simulator v1 used the noisy observation samples both for what rampgate sees and to decide OOMs and victims, so observation noise could cause an OOM and a plateau job could be chosen as victim after an upward noise sample. Simulator v2 separates true demand from observation noise: OOMs, victims, `max_overcommit` and utilization are judged on true usage; sample noise only affects what rampgate observes ([Simulator](simulator.md#model)).
+
+Some result differences therefore come from the simulator, not the algorithm. A 2×2 ablation (simulator v1/v2 × sibling hold off/on; v1 is the executor of `b3cc5f2`; every rampgate row of `main` and `warm`; seeds 0–49; sums; reported, not gated). Order of cells: v1/off → v1/on → v2/off → v2/on.
+
+| Family scenarios | v1/off | v1/on | v2/off | v2/on |
+|---|---|---|---|---|
+| Bug OOMs | 22 | 4 | 7 | 0 |
+| Repeat-device OOMs | 464 | 408 | 0 | 0 |
+| Category C, pre-registered | 563 | 530 | 31 | 32 |
+| Category C, corrected | 274 | 273 | 0 | 0 |
+| First-contact OOMs | 5,016 | 4,598 | 3,916 | 3,938 |
+
+| Original six | v1/off | v1/on | v2/off | v2/on |
+|---|---|---|---|---|
+| Bug OOMs | 0 | 0 | 1 | 0 |
+| Repeat-device OOMs | 0 | 0 | 0 | 0 |
+| Category C, pre-registered | 12 | 12 | 5 | 5 |
+| Category C, corrected | 3 | 3 | 0 | 0 |
+| First-contact OOMs | 102 | 102 | 77 | 77 |
+
+Attribution: repeat-device OOMs and category C are simulator v1 artifacts (removed by v2, not by rampgate). The hold removes the bug OOMs (hold off → hold on) except 4 left on v1. **Reporting rule:** an improvement attributed to v2 is a simulator-fidelity change, never a rampgate improvement. For the six original scenarios, v1 (`b3cc5f2`) vs v2 with the hold (`e753d35`): the decision sequence differs in 590 of 2,100 runs, and utilization differs in every run (it is now computed from true usage).
+
+### Category C
+
+Category C counts OOM kills where no running process on the device was in its ramp. At `e753d35` (v2 with the hold) the pre-registered definition counts 37 kills (32 family, 5 original); the corrected definition counts 0.
+
+The correction is **post-hoc** (made after the v2/hold diagnosis). The pre-registered definition (no process on the device in its true ramp: `RampPlateau` elapsed < `load_s + ramp_s`) misses a process's last ramp step when the tick that reaches the plateau comes after `load_s + ramp_s`; that step is a real allocation, and all 37 kills are such last steps. Corrected: an OOM kill where no running process on the device had a true usage increase in that tick. Category C was **not re-measured** on the round-2 code.
+
+### Family scenarios caveat
+
+The six family scenarios (`f_family`, `f_family_misspec50`, `f_family_misspec75`, each also with ascending submit order) are **synthetic**; they are not traces of real jobs. Each has 26 jobs on 2 GPUs. Three model families are drawn with a fixed memory `M` from U(8, 20) GiB and a corner peak `P_max` (at batch 32, sequence 4096) from U(50, 65) GiB; the pre-registered rescale to (60, 70) was not used. A job's batch size and sequence length are drawn from {4, 8, 16, 32} and {512, 1024, 2048, 4096}, with ±5 % jitter. In `f_family` the peak is linear in tokens (`M + (P_max − M) × b·s / (32·4096)`). In the misspec variants a share ρ (0.5 or 0.75) of the activation memory scales with `b·s²` and the jitter-scaled peak is rounded up to 2 GiB allocator blocks (`q_d` = 2 GiB on their devices). `benchmarks/scenarios.py` is the exact generator.
+
+### Makespan target notes
+
+The target (not a gate): warm `Probation` median makespan ≤ 1.2 × `GreedyFree` median makespan. It is **missed in four of the original scenarios**. Ratio = median warm `Probation` makespan / median `GreedyFree` makespan, seeds 0–49 unless noted:
+
+| Scenario | Target | Final (A + B, v2) | Base `e753d35` (v2) | Freeze-2 code, dev seeds (v1) | Freeze-2 held-out (v1, seeds 2000–2019) |
+|---|---|---|---|---|---|
+| b_mixed | ≤ 1.20 | 1.32 | 1.26 | 1.30 | 1.27 |
+| c_late_spike | ≤ 1.20 | 1.46 | 1.45 | 1.30 | 1.29 |
+| d_over_declared | ≤ 1.20 | 1.61 | 1.61 | 1.66 | 1.58 |
+| d_under_declared | ≤ 1.20 | 1.32 | 1.26 | 1.30 | 1.27 |
+
+`a_small` (1.11), `e_trainq` (1.15) and the six family scenarios (1.12–1.18) meet it. All four misses already existed at freeze 2. The rise of `c_late_spike` from 1.30 to 1.45 comes from simulator v2 (`GreedyFree`'s median makespan dropped from 2,526 to 2,252 s; warm `Probation`'s stayed at 3,276 s), not from rampgate. A + B adds 0.06 in `b_mixed` and `d_under_declared` (warm `Probation` 6,639 → 6,936 s) and about 0 elsewhere. The base column uses `GreedyFree` from the final-code run; this assumes that round 2 does not change baseline admission (an assumption, not separately checked).
+
+**Cost of the misses.** GreedyFree's OOMs and lost work in the same scenarios and seeds (final code, development seeds 0–49, from [`results.json`](benchmark/dev-round2/results.json)). GreedyFree has OOMs in all 50 runs of each scenario. The slowdown is the cost of avoiding those OOMs.
+
+| Scenario | GreedyFree OOMs (sum over 50 seeds; median per run) | GreedyFree jobs that OOMed (median per run, of jobs per run) | GreedyFree lost work (step-s; sum; median per run) | warm Probation OOMs / lost work |
+|---|---|---|---|---|
+| b_mixed | 30,795; 582 | 10 of 22 | 419,733; 7,336 | 0 / 0 |
+| c_late_spike | 23,207; 445.5 | 20 of 20 | 179,553; 3,476 | 0 / 0 |
+| d_over_declared | 30,795; 582 | 10 of 22 | 419,733; 7,336 | 0 / 0 |
+| d_under_declared | 30,795; 582 | 10 of 22 | 419,733; 7,336 | 0 / 0 |
+
+The OOM count includes repeated kills of the same job (one job can be killed dozens of times in a run); the jobs column counts distinct jobs with at least one OOM.
+
+The `b_mixed`, `d_over_declared` and `d_under_declared` rows are identical for GreedyFree because `GreedyFree` ignores declared hints and the two (d) scenarios are the (b) workload with hints added (`benchmarks/scenarios.py`).
+
 
 ## Methodology
 
-**Protocol.** Development and diagnosis use development seeds only (0–9 up to freeze 1, 0–49 since). When `--check` passes on them and every regression test passes, the configuration is frozen as the git tag `bench-freeze-N`. Held-out set N (seeds `1000·N … 1000·N + 19`, warm stores from `10 000 + 1000·N`) has never been run before; it is run **once** on the tag. A failed criterion is not relaxed. Its result stays as it is, its failures may be diagnosed on their traces, and the failing (scenario, seed) pairs become regression tests. A held-out set is never reported again after it is spent. The tag is made before its run and published at release.
+**Protocol.** Development and diagnosis use development seeds only (0–9 up to freeze 1, 0–49 since). When `--check` passes on them and every regression test passes, the configuration is frozen as the git tag `bench-freeze-N`. Simulator v2 (true demand vs observation noise, [Simulator](simulator.md#model)) is used from freeze 3 on; freezes 1 and 2 stay as recorded under v1. Held-out set N (seeds `1000·N … 1000·N + 19`, warm stores from `10 000 + 1000·N`) has never been run before; it is run **once** on the tag. A failed criterion is not relaxed. Its result stays as it is, its failures may be diagnosed on their traces, and the failing (scenario, seed) pairs become regression tests. A held-out set is never reported again after it is spent. The tag is made before its run and published at release.
 
 **Pre-registration.** The pre-registration (acceptance criteria, change notes, freeze protocol) lives in a private design document. The repository history was rewritten on 2026-10-29 before first publication to remove it. The original history is kept in a private archive; original freeze commits: `bench-freeze-1` `a3449125be65812bbbb9245908466ccfc79f33c1`, `bench-freeze-2` `d810c0683d2e254031727ec92375382fe0bdf471`. It can be shared with reviewers on request; these hashes prove that an archive shared later wasn't altered, but not when the tags were made. Both tags were made locally and not published before their results were read, so the timing is not independently verifiable.
 
@@ -200,6 +310,10 @@ Until 2026-10-28 the protocol required pushing the tag to GitHub before its run.
 - **After freeze 2:**
   - the isolation-precedence fix (I20);
   - the L6 items, which change no development-seed run (see [Determinism](#determinism-after-freeze-2)).
+- **Core-fix track, after freeze 2 and before freeze 3 (2026-11):**
+  - simulator v2 (true demand vs observation noise) and the sibling hold (I21), reaching 0 bug OOMs on development seeds at `e753d35`;
+  - round 2, pre-registered before its code and measurements: one charge function for admission and accounting (I22), the allocation granularity `q_d`, the charge cap, the same-tick sibling-hold fix, I23, forced jobs left out of Rule V (I18); final gated run at `289ad87` ([results](#development-result-after-round-2-simulator-v2)).
+  - The category C definition was corrected after results were seen (post-hoc, see above).
 
 **Changes made after results were first seen** (the first benchmark results were seen after `58cfb1e`, 2026-10-21). Hashes are after the history rewrites; *private* marks a commit that changed only removed files (the design document or private diagnosis material) and exists only in the original history, under the original hash shown. [History rewrites](#history-rewrites) maps the hashes that appear in the frozen records to their originals.
 
@@ -254,7 +368,7 @@ Until 2026-10-28 the protocol required pushing the tag to GitHub before its run.
 
 ## Reproducing a run
 
-A held-out run (`--tag`) and a gated development run (`--check`) write `manifest.json` next to `results.json`: the exact arguments (`argv`), the commit, the tag name and its commit, whether the tree was dirty, the Python version, the SHA-256 of `uv.lock`, the seed ranges (run seeds and warm-store seeds, `+ 10000`), UTC start and end timestamps and the SHA-256 of every file the run wrote (`results.json`, `results.md`, plots). `--tag` refuses to start on a dirty tree or when the tag does not point at HEAD. A gated or held-out run refuses to start when git cannot be queried (the commit and the tree state are never guessed); other runs record `null` for the commit then. A run without a manifest is not reported as a held-out or gated result. (Freeze 2's held-out invocation was not recorded, so its runs cannot be re-executed with certainty.)
+A held-out run (`--tag`) and a gated development run (`--check`) write `manifest.json` next to `results.json`: the exact arguments (`argv`), the commit, the tag name and its commit, whether the tree was dirty, the Python version, the SHA-256 of `uv.lock`, the seed ranges (run seeds and warm-store seeds, `+ 10000`), UTC start and end timestamps and the SHA-256 of every file the run wrote (`results.json`, `results.md`, plots). `--tag` refuses to start on a dirty tree or when the tag does not point at HEAD. A gated or held-out run refuses to start when git cannot be queried (the commit and the tree state are never guessed); other runs record `null` for the commit then. The gated development run after round 2 is kept in [`docs/benchmark/dev-round2/`](benchmark/dev-round2/manifest.json) with its manifest. A run without a manifest is not reported as a held-out or gated result. (Freeze 2's held-out invocation was not recorded, so its runs cannot be re-executed with certainty.)
 
 ## Determinism after freeze 2
 

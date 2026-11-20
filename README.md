@@ -9,7 +9,7 @@ rampgate is an **observation-based admission scheduler** packaged as a small, em
 - **Observed-peak reservation:** reserve `observed_peak × safety_margin`, growing if the peak grows.
 - **OOM feedback:** an OOM grows the estimate and re-queues the job to resume from its checkpoint.
 
-**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: failed on the first held-out evaluation (freeze-1, 6 OOMs); met on the second held-out set (freeze-2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology).
+**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: failed on the first held-out evaluation (freeze-1, 6 OOMs); met on the second held-out set (freeze-2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology). Both freezes were recorded under simulator v1. After a further fix round (simulator v2, one admission/accounting charge, allocator granularity), the development-seed gates pass (seeds 0–49, code `289ad87`, [results](docs/benchmark/dev-round2/results.md)); freeze 3 (held-out) is pending.
 
 ## Install
 
@@ -46,7 +46,7 @@ Three jobs ramp one at a time (probation) and are reserved at their observed pea
 
 In six simulated scenarios (freeze 2, held-out seeds 2000–2019), rampgate had no OOMs except a few first-contact ones (a median of 0–1 per run, all in cold runs) and finished in 0.12–0.75× the makespan of `Serial`, the other strategy that is OOM-free in every scenario. The price is makespan: warm rampgate took 1.07–1.59× as long as `GreedyFree` (per-seed medians), which OOMs hundreds of times per run in five of the six scenarios, and it missed its own ≤ 1.2× target (ratio of medians) in four of six. In the TrainQ-like scenario (e) no strategy OOMs, so rampgate's extra makespan (1.20× warm, 1.50× cold) buys nothing there; this scenario likely has too little memory pressure.
 
-All benchmark results are from rampgate's deterministic simulator. Demonstrated (not benchmarked) on one laptop GPU (RTX 4050, 6 GB) with synthetic memory-hog containers: probation, a Rule V vacate and an OOM→Rule O cycle, checked by script. Not yet tested: multiple GPUs, gang jobs, CPU devices, a real framework's caching allocator, orchestrator restart, sub-second spikes.
+The numbers above are freeze-2 numbers, recorded under simulator v1; they are not comparable one-to-one with the v2 development numbers in [docs/benchmark.md](docs/benchmark.md#development-result-after-round-2-simulator-v2). All benchmark results are from rampgate's deterministic simulator. Demonstrated (not benchmarked) on one laptop GPU (RTX 4050, 6 GB) with synthetic memory-hog containers: probation, a Rule V vacate and an OOM→Rule O cycle, checked by script. Not yet tested: multiple GPUs, gang jobs, CPU devices, a real framework's caching allocator, orchestrator restart, sub-second spikes.
 
 Full tables, the protocol and both held-out evaluations: [docs/benchmark.md](docs/benchmark.md). What the real runs confirmed and contradicted: [docs/real-run/assumptions.md](docs/real-run/assumptions.md).
 
@@ -60,6 +60,10 @@ The full site is at **[kebanfiru.github.io/rampgate](https://kebanfiru.github.io
 - [Policies](docs/policies.md) · [Estimators](docs/estimators.md) · [Adapters](docs/adapters.md) · [Simulator](docs/simulator.md)
 - [Integrating rampgate in your scheduler](docs/integrating.md) · [Restarts and reconciliation](docs/reconciliation.md)
 - [Benchmark](docs/benchmark.md) · [Real hardware](docs/real-run/assumptions.md) · [Prior art](docs/prior-art.md)
+
+## Prior art
+
+The closest related work is CARMA (arXiv 2508.19073), a collocation-aware GPU resource manager for deep-learning training that combines pre-run memory estimators with OOM recovery; rampgate needs no pre-run estimator or declared memory and admits from observed usage. Related work, differences and limitations: [docs/prior-art.md](docs/prior-art.md).
 
 ## Packages
 

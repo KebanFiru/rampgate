@@ -18,6 +18,8 @@ Each workload has `duration_s`, `steps_per_s`, `checkpoint_every_s`, `noise` and
 - **Start-up:** `JobStarted` arrives `start_delay_s` after `Start`.
 - **Lost work:** an OOM rolls a job back to its last checkpoint.
 - **Foreign load:** constant, or a step schedule, per device.
+- **Allocation granularity:** a device's `alloc_granularity` (`q_d`) is a parameter of the charge ([Rule A](algorithm.md#rule-a-admission)). The misspec family scenarios round true demand up to 2 GiB blocks and set `q_d` to 2 GiB; all other scenarios have `q_d` = 0.
+- **Family scenarios (synthetic):** `f_family*` in `benchmarks/scenarios.py`: 26 jobs of three model families on 2 GPUs, peaks scaling with batch size and sequence length (with a `seq²` share in the misspec variants). They are not traces of real jobs; see [Benchmark](benchmark.md#family-scenarios-caveat).
 
 On real hardware, OOMs, sampling and latency behave somewhat differently; see [Real hardware](real-run/assumptions.md).
 
