@@ -1,0 +1,36 @@
+{
+ "argv": [
+  "benchmarks/run.py",
+  "--groups",
+  "main",
+  "warm",
+  "--check",
+  "--no-plots",
+  "--jobs",
+  "16",
+  "--out",
+  ".diag/round2/check2"
+ ],
+ "git_commit": "289ad873b97d91400cac986bb6ba43e6b6daa930",
+ "dirty": false,
+ "tag": null,
+ "tag_commit": null,
+ "python": "3.13.9",
+ "uv_lock_sha256": "b4d8dba56bea891f99f31c07103b6c4fe0e35d68344d24ac0039dc6e408f30ed",
+ "seeds": {
+  "run": [
+   0,
+   49
+  ],
+  "warm_store": [
+   10000,
+   10049
+  ]
+ },
+ "started_at": "2026-11-16T15:10:13Z",
+ "finished_at": "2026-11-16T15:59:24Z",
+ "files": {
+  "results.json": "7d9f39601d50eb6cdad381a19085c8e3bb335865018eab0feea49be2c8ea39f7",
+  "results.md": "e28085ad3726e0aad00400519fa65c6b866f2eb21374ab667b092e78ecd272fa"
+ }
+}
