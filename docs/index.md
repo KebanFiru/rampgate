@@ -6,7 +6,7 @@ rampgate is an **observation-based admission scheduler**: a small, embeddable, p
 
 - **Probation:** at most one warming job without a trusted estimate per device, so ramp-ups never race.
 - **Observed-peak reservation:** once a job is stable, reserve `observed_peak × safety_margin`, and grow the reservation if the peak grows.
-- **OOM feedback:** an OOM grows the job's estimate and re-queues it to resume from its checkpoint.
+- **OOM feedback:** an OOM grows the estimate and requeues the job; with a runner that checkpoints, completed epochs are not lost.
 
 It is not a cluster manager. You keep your executor (Docker, a process pool, a batch system), and rampgate tells it when to start and stop what.
 
@@ -39,7 +39,7 @@ for tick in trace.ticks:
 print("OOM kills:", trace.world.oom_count, " finished at t =", trace.ticks[-1].now)
 ```
 
-The jobs ramp one at a time (probation). Each is reserved at its observed peak once it is stable. The third job has no history and starts in the room that is left. Its ramp does not fit, so it is OOM-killed once (a *first-contact* OOM), and its estimate grows. It then waits until it really fits and resumes from its checkpoint.
+The jobs ramp one at a time (probation). Each is reserved at its observed peak once it is stable. The third job has no history and starts in the room that is left. Its ramp does not fit, so it is OOM-killed once (a *first-contact* OOM), and its estimate grows. It is then requeued until it really fits (with a runner that checkpoints, completed epochs are not lost).
 
 With real devices you drive the same `Engine` from your own loop: see [Integrating rampgate](integrating.md).
 

@@ -41,7 +41,7 @@ At that point it is reserved at `peak × safety_margin`.
 
 ## Rule O: OOM feedback
 
-An OOM exit grows the estimate from the room the job actually had at the OOM: by `oom_growth` (1.25), capped at capacity. The job is re-queued to resume from its checkpoint (`Requeue(OOM)`), and gets at most `max_oom_retries` retries. A job is failed as too big for the device only if it OOMed while it had the whole device.
+An OOM exit grows the estimate from the room the job actually had at the OOM: by `oom_growth` (1.25), capped at capacity. rampgate requeues the job (`Requeue(OOM)`, with `resume=True` as a flag for the runner; with a runner that checkpoints, completed epochs are not lost), and the job gets at most `max_oom_retries` retries. A job is failed as too big for the device only if it OOMed while it had the whole device.
 
 ## Rule V: vacate
 

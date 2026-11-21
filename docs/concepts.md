@@ -33,7 +33,7 @@ stateDiagram-v2
     PENDING --> STARTING: Start
     STARTING --> WARMING: on_started
     WARMING --> STABLE: Rule S
-    WARMING --> PENDING: OOM (retry, resume)
+    WARMING --> PENDING: OOM (requeued for retry)
     STABLE --> PENDING: OOM, or Rule V vacate
     STABLE --> SUCCEEDED: exit 0
     WARMING --> FAILED: failure / retries exhausted

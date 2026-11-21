@@ -1,5 +1,7 @@
 # rampgate
 
+[![PyPI](https://img.shields.io/pypi/v/rampgate)](https://pypi.org/project/rampgate/) [![CI](https://github.com/KebanFiru/rampgate/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/KebanFiru/rampgate/actions/workflows/ci.yml) [![Python](https://img.shields.io/pypi/pyversions/rampgate)](https://pypi.org/project/rampgate/) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
 > *ramp* + *gate*: hold each job's warm-up ramp at the gate, measure what it really uses, then reserve exactly that.
 
 rampgate is an **observation-based admission scheduler** packaged as a small, embeddable, pure-Python library
@@ -7,9 +9,9 @@ rampgate is an **observation-based admission scheduler** packaged as a small, em
 
 - **Probation:** at most one warming job per device, so ramp-ups never race.
 - **Observed-peak reservation:** reserve `observed_peak × safety_margin`, growing if the peak grows.
-- **OOM feedback:** an OOM grows the estimate and re-queues the job to resume from its checkpoint.
+- **OOM feedback:** an OOM grows the estimate and requeues the job; with a runner that checkpoints, completed epochs are not lost.
 
-**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: met on the held-out freeze 3 (simulator v2, seeds 3000–3019 for the six original scenarios and 3000–3049 for the family scenarios, tag `bench-freeze-3`, [results](docs/benchmark.md#freeze-3-held-out)). History: failed on the first held-out evaluation (freeze 1, 6 OOMs) and met on the second (freeze 2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology); both were recorded under simulator v1. A further fix round (simulator v2, one admission/accounting charge, allocator granularity) preceded freeze 3.
+**Status:** alpha, [on PyPI](https://pypi.org/project/rampgate/). L4 gates: met on the held-out freeze 3 (simulator v2, seeds 3000–3019 for the six original scenarios and 3000–3049 for the family scenarios, tag `bench-freeze-3`, [results](docs/benchmark.md#freeze-3-held-out)). History: failed on the first held-out evaluation (freeze 1, 6 OOMs) and met on the second (freeze 2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology); both were recorded under simulator v1. A further fix round (simulator v2, one admission/accounting charge, allocator granularity) preceded freeze 3.
 
 ## Install
 
@@ -38,7 +40,7 @@ for tick in trace.ticks:
 print("OOM kills:", trace.world.oom_count, " finished at t =", trace.ticks[-1].now)
 ```
 
-Three jobs ramp one at a time (probation) and are reserved at their observed peaks. The third has no history, so it starts in the room that is left, is OOM-killed once (a first-contact OOM), and resumes from its checkpoint once it really fits. With real devices, drive the same `Engine` from your own loop: see [docs/integrating.md](docs/integrating.md) and `examples/docker_gpu_queue.py`.
+Three jobs ramp one at a time (probation) and are reserved at their observed peaks. The third has no history, so it starts in the room that is left, is OOM-killed once (a first-contact OOM), and is requeued until it really fits (with a runner that checkpoints, completed epochs are not lost). With real devices, drive the same `Engine` from your own loop: see [docs/integrating.md](docs/integrating.md) and `examples/docker_gpu_queue.py`.
 
 ## Results (simulated)
 
