@@ -9,7 +9,7 @@ rampgate is an **observation-based admission scheduler** packaged as a small, em
 - **Observed-peak reservation:** reserve `observed_peak × safety_margin`, growing if the peak grows.
 - **OOM feedback:** an OOM grows the estimate and re-queues the job to resume from its checkpoint.
 
-**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: failed on the first held-out evaluation (freeze-1, 6 OOMs); met on the second held-out set (freeze-2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology). Both freezes were recorded under simulator v1. After a further fix round (simulator v2, one admission/accounting charge, allocator granularity), the development-seed gates pass (seeds 0–49, code `289ad87`, [results](docs/benchmark/dev-round2/results.md)); freeze 3 (held-out) is pending.
+**Status:** alpha, [0.1.0 on PyPI](https://pypi.org/project/rampgate/). L4 gates: met on the held-out freeze 3 (simulator v2, seeds 3000–3019 for the six original scenarios and 3000–3049 for the family scenarios, tag `bench-freeze-3`, [results](docs/benchmark.md#freeze-3-held-out)). History: failed on the first held-out evaluation (freeze 1, 6 OOMs) and met on the second (freeze 2, seeds 2000–2019) after the fixes listed in [Methodology](docs/benchmark.md#methodology); both were recorded under simulator v1. A further fix round (simulator v2, one admission/accounting charge, allocator granularity) preceded freeze 3.
 
 ## Install
 
@@ -42,13 +42,15 @@ Three jobs ramp one at a time (probation) and are reserved at their observed pea
 
 ## Results (simulated)
 
-![makespan vs OOM kills per run, freeze 2](docs/benchmark/freeze-2/heldout/pareto_ooms.png)
+![makespan vs OOM kills per run, freeze 3](docs/benchmark/freeze-3/heldout/pareto_ooms.png)
 
-In six simulated scenarios (freeze 2, held-out seeds 2000–2019), rampgate had no OOMs except a few first-contact ones (a median of 0–1 per run, all in cold runs) and finished in 0.12–0.75× the makespan of `Serial`, the other strategy that is OOM-free in every scenario. The price is makespan: warm rampgate took 1.07–1.59× as long as `GreedyFree` (per-seed medians), which OOMs hundreds of times per run in five of the six scenarios, and it missed its own ≤ 1.2× target (ratio of medians) in four of six. In the TrainQ-like scenario (e) no strategy OOMs, so rampgate's extra makespan (1.20× warm, 1.50× cold) buys nothing there; this scenario likely has too little memory pressure.
+In six simulated scenarios (freeze 3, held-out seeds 3000–3019, simulator v2), rampgate had no OOMs except a few first-contact ones (14 over the 120 cold runs, in `b_mixed` and `d_under_declared`; none in warm runs) and finished in 0.12–0.71× the makespan of `Serial`, the other strategy that is OOM-free in every scenario. The price is makespan: warm rampgate took 1.12–1.50× as long as `GreedyFree`, which OOMs a median of 158–549 times per run in the five scenarios where it OOMs (0 in `e_trainq`), and it missed its own ≤ 1.2× target in four of six (`b_mixed` 1.26, `c_late_spike` 1.42, `d_over_declared` 1.50, `d_under_declared` 1.26; met in `a_small` 1.12 and `e_trainq` 1.18). All makespan ratios here are ratios of medians. In the TrainQ-like scenario (e), `GreedyFree` has 0 OOMs and 0 lost work on these seeds, so warm rampgate's 1.18× makespan there is a pure cost: no OOM is avoided.
 
-The numbers above are freeze-2 numbers, recorded under simulator v1; they are not comparable one-to-one with the v2 development numbers in [docs/benchmark.md](docs/benchmark.md#development-result-after-round-2-simulator-v2). All benchmark results are from rampgate's deterministic simulator. Demonstrated (not benchmarked) on one laptop GPU (RTX 4050, 6 GB) with synthetic memory-hog containers: probation, a Rule V vacate and an OOM→Rule O cycle, checked by script. Not yet tested: multiple GPUs, gang jobs, CPU devices, a real framework's caching allocator, orchestrator restart, sub-second spikes.
+On six synthetic family scenarios (seeds 3000–3049) all gates passed too: no bug OOMs and no repeat-device OOMs, and the makespan target was met in all six (1.12–1.18).
 
-Full tables, the protocol and both held-out evaluations: [docs/benchmark.md](docs/benchmark.md). What the real runs confirmed and contradicted: [docs/real-run/assumptions.md](docs/real-run/assumptions.md).
+Freeze 1 and freeze 2 were recorded under simulator v1 and are kept as recorded in [docs/benchmark.md](docs/benchmark.md); they are not comparable one-to-one with freeze 3. All benchmark results are from rampgate's deterministic simulator. Demonstrated (not benchmarked) on one laptop GPU (RTX 4050, 6 GB) with synthetic memory-hog containers: probation, a Rule V vacate and an OOM→Rule O cycle, checked by script. Not yet tested: multiple GPUs, gang jobs, CPU devices, a real framework's caching allocator, orchestrator restart, sub-second spikes.
+
+Full tables, the protocol and the three held-out evaluations: [docs/benchmark.md](docs/benchmark.md). What the real runs confirmed and contradicted: [docs/real-run/assumptions.md](docs/real-run/assumptions.md).
 
 ## Documentation
 
