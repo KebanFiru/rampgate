@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-11-21
+
+### Changed
+- Requires `rampgate>=0.2,<0.3`.
+- README rewritten for PyPI (what it is for, install, use, links to the docs site, the core package and the changelog).
+
+## 0.1.0 — 2026-10-30
+
 ### Added
 - `DockerExecutor`: `Start` → labelled container (older attempts removed first), `Stop` → `stop(timeout=grace_s)` on a worker thread; `ContainerSpec` with GPUs, labels and extra create arguments (L5).
 - `classify_exit` with configurable OOM patterns, memory-pressure 137, and stop-aware 143/137 (L5).

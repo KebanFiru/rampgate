@@ -1,5 +1,5 @@
 # Tag-driven releases, one distribution per tag, to PyPI with trusted publishing.
-#   rampgate-v0.1.0, rampgate-nvml-v0.1.0, rampgate-psutil-v0.1.0, rampgate-docker-v0.1.0
+#   <distribution>-v<version>, e.g. rampgate-v0.2.0 (distributions: rampgate, rampgate-nvml, rampgate-psutil, rampgate-docker)
 # Configure a trusted publisher on PyPI for each project (this workflow, environment "pypi").
 name: release
 

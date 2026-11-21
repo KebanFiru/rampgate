@@ -1,6 +1,6 @@
 [project]
 name = "rampgate-psutil"
-version = "0.1.0"
+version = "0.2.0"
 description = "Host RAM and CPU probe for the rampgate admission scheduler: capacity, used RAM, busy cores and process-tree usage through psutil."
 readme = "README.md"
 license = "Apache-2.0"
@@ -8,7 +8,7 @@ license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "Hakan Bağıç" }]
 requires-python = ">=3.11"
 dependencies = [
-    "rampgate>=0.1,<0.2",
+    "rampgate>=0.2,<0.3",
     "psutil>=5.9",
 ]
 keywords = ["rampgate", "psutil", "scheduler"]

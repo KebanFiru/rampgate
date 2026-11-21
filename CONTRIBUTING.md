@@ -25,4 +25,4 @@ Everything runs in Docker; nothing is installed on the host.
 
 ## Releases
 
-Each distribution is released from its own tag: `rampgate-v0.1.0`, `rampgate-nvml-v0.1.0`, `rampgate-psutil-v0.1.0`, `rampgate-docker-v0.1.0`. The release workflow builds that package, checks that the tag matches its version, and publishes it to PyPI with trusted publishing. Run `./dev release-check` first.
+Each distribution is released from its own tag, `<distribution>-v<version>` (for example `rampgate-v0.2.0`; the distributions are `rampgate`, `rampgate-nvml`, `rampgate-psutil` and `rampgate-docker`). The release workflow builds that package, checks that the tag matches its version, and publishes it to PyPI with trusted publishing. **Pushing a tag matching `rampgate*-v*` therefore publishes that distribution to PyPI**, and a published version cannot be replaced. Before tagging: bump `version` in the package's `pyproject.toml` and `__version__` in its `__init__.py`, update its `CHANGELOG.md` and run `./dev ci all` and `./dev release-check` (neither uploads anything).

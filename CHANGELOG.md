@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-11-21
+
+### Added
+- Benchmark: six family scenarios (`f_family`, `f_family_misspec50`, `f_family_misspec75`, each with random and ascending arrival; three model families at (batch, seq) configurations; main and warm groups only), pre-registered before the code.
+- Benchmark: run manifest (`manifest.json`: argv, commit, tag, Python, `uv.lock` hash, seed ranges, UTC timestamps, SHA-256 of the written files) for `--tag` and `--check` runs; `--tag` refuses a dirty tree or a tag that does not point at `HEAD`.
+- Benchmark: report-only "Near misses" table per scenario and row (median minimum headroom, runs below 1 %, near-miss ticks, Rule V vacates); `check()` is unchanged.
+- Freeze 3 (held-out) results under simulator v2: tag `bench-freeze-3`, six original scenarios (seeds 3000–3019) and family scenarios (seeds 3000–3049); both runs passed their gates. Results, manifests, plots, the run-1 retry deviation and the run conditions are in docs/benchmark.md ([Freeze 3](https://kebanfiru.github.io/rampgate/benchmark/#freeze-3-held-out)).
+- docs/benchmark.md: gated development-seed results after round 2, the five-cell ablation, simulator v1/v2 attribution, both category C counts, the family-scenario caveat and the makespan-target misses; docs/prior-art.md: closest related work (CARMA, xMem, GPUMemNet).
+- Git in the dev image (`safe.directory /work`).
+- Badges (PyPI, CI, Python, license) in the README.
+
+### Changed
+- Gated (`--check`) and held-out (`--tag`) benchmark runs refuse to start when git cannot be queried (`--commit` does not waive this); other runs record `null` for `git_commit` when git is unavailable (was `"unknown"`).
+- README status line and package READMEs: on PyPI; the package READMEs are written for PyPI (what it is for, install, use, links to the docs site, the core package and the changelog).
+- Wording: rampgate itself never checkpoints; on an OOM or a preemption it requeues the job, and a runner that checkpoints keeps completed epochs (README, docs).
+- `CONTRIBUTING.md` release section: generic tag names and a note that pushing a `rampgate*-v*` tag publishes to PyPI; `./dev release-check` and `scripts/check_release.sh` follow the version.
+
+## 0.1.0 — 2026-10-30
+
 ### Added
 - 0.1.0 packaging for all four distributions: version 0.1.0, adapters pinned to `rampgate>=0.1,<0.2`, project URLs, classifiers, PyPI-ready READMEs; `examples/quickstart.py` (the README quickstart); `CONTRIBUTING.md`; `.github/workflows/release.yml` (tag-driven, one distribution per tag, PyPI trusted publishing; not run yet); `./dev release-check` (builds all four, `twine check`, installs from the wheels in clean venvs, runs the quickstart) (L6).
 - Docs site (mkdocs-material, `./dev docs`) and `benchmarks/trace_digest.py` (L6).
