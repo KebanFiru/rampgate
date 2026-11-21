@@ -1,0 +1,49 @@
+{
+ "argv": [
+  "benchmarks/run.py",
+  "--tag",
+  "bench-freeze-3",
+  "--check",
+  "--seed-start",
+  "3000",
+  "--seeds",
+  "50",
+  "--scenarios",
+  "f_family",
+  "f_family_asc",
+  "f_family_misspec50",
+  "f_family_misspec50_asc",
+  "f_family_misspec75",
+  "f_family_misspec75_asc",
+  "--groups",
+  "main",
+  "warm",
+  "--no-plots",
+  "--jobs",
+  "16",
+  "--out",
+  "docs/benchmark/freeze-3/heldout-family"
+ ],
+ "git_commit": "682c92677a3601d3f34543aa521ed9402e1831b3",
+ "dirty": false,
+ "tag": "bench-freeze-3",
+ "tag_commit": "682c92677a3601d3f34543aa521ed9402e1831b3",
+ "python": "3.13.9",
+ "uv_lock_sha256": "b4d8dba56bea891f99f31c07103b6c4fe0e35d68344d24ac0039dc6e408f30ed",
+ "seeds": {
+  "run": [
+   3000,
+   3049
+  ],
+  "warm_store": [
+   13000,
+   13049
+  ]
+ },
+ "started_at": "2026-11-21T10:29:08Z",
+ "finished_at": "2026-11-21T10:57:33Z",
+ "files": {
+  "results.json": "ea69cb22ccc0f6aa2c9e8da656c1a2264a110a6b7f8529d100673694ecfdcf0a",
+  "results.md": "d7735374af117cb81fb8ed954ec36106a52b5c1c28d7dbe5c26be9e6c9f16257"
+ }
+}

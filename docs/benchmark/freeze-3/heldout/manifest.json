@@ -1,0 +1,46 @@
+{
+ "argv": [
+  "benchmarks/run.py",
+  "--tag",
+  "bench-freeze-3",
+  "--check",
+  "--seed-start",
+  "3000",
+  "--seeds",
+  "20",
+  "--scenarios",
+  "a_small",
+  "b_mixed",
+  "c_late_spike",
+  "d_over_declared",
+  "d_under_declared",
+  "e_trainq",
+  "--no-plots",
+  "--jobs",
+  "16",
+  "--out",
+  "docs/benchmark/freeze-3/heldout"
+ ],
+ "git_commit": "682c92677a3601d3f34543aa521ed9402e1831b3",
+ "dirty": false,
+ "tag": "bench-freeze-3",
+ "tag_commit": "682c92677a3601d3f34543aa521ed9402e1831b3",
+ "python": "3.13.9",
+ "uv_lock_sha256": "b4d8dba56bea891f99f31c07103b6c4fe0e35d68344d24ac0039dc6e408f30ed",
+ "seeds": {
+  "run": [
+   3000,
+   3019
+  ],
+  "warm_store": [
+   13000,
+   13019
+  ]
+ },
+ "started_at": "2026-11-21T08:59:27Z",
+ "finished_at": "2026-11-21T10:29:07Z",
+ "files": {
+  "results.json": "e3fc8f36a2e36c9dbc1060764ed7c2ca6bf0d494b56b0a30d2c033798511888b",
+  "results.md": "fa8d91be3d75abaf30317357fce5f714b35a61971b80e1a655e2e51c4d2409e6"
+ }
+}
