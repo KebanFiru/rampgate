@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-12
+
 ### Added
 - `Device` raises a `UserWarning` when `stable_min_usage` has more than one dimension: the floor is passed when usage exceeds any one of them (field report 2026-12-11, finding 4).
 

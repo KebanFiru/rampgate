@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-12
+
+Released: `rampgate`, `rampgate-psutil` and `rampgate-docker` 0.2.1; `rampgate-nvml` stays at 0.2.0 (unchanged).
+
 ### Added
 - Field report from a first CPU/RAM run (`docs/field-reports/`, 2026-12-11) with its reproduction script and a resolution table; linked from docs/real-run/assumptions.md ("Field reports") and the README status.
 - docs/algorithm.md: jobs with several phases (choose `stable_min_usage` from the most expensive phase) and the any-dimension rule of a multi-dimension floor; docs/concepts.md and docs/estimators.md point to it.
@@ -9,6 +13,7 @@
 
 ### Changed
 - README status: CPU devices are field-tested once (with workarounds on 0.2.0), no longer listed as not yet tested.
+- `./dev release-check` checks each distribution's own version (`rampgate-nvml` 0.2.0, the others 0.2.1).
 
 ## 0.2.0 — 2026-11-21
 

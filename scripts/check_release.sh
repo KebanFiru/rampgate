@@ -28,11 +28,12 @@ installed="$("$WORK/core/bin/pip" list --format=freeze | cut -d= -f1 | sort | tr
 echo "==> clean venv: the three adapters from their wheels"
 uv venv --python 3.13 --seed -q "$WORK/adapters"
 "$WORK/adapters/bin/pip" install -q --find-links "$WORK/dist" \
-    rampgate-nvml==0.2.0 rampgate-psutil==0.2.0 rampgate-docker==0.2.0
+    rampgate-nvml==0.2.0 rampgate-psutil==0.2.1 rampgate-docker==0.2.1
 "$WORK/adapters/bin/python" -c "
 import rampgate, rampgate_docker, rampgate_nvml, rampgate_psutil
-for m in (rampgate, rampgate_docker, rampgate_nvml, rampgate_psutil):
+expected = {rampgate: '0.2.1', rampgate_docker: '0.2.1', rampgate_nvml: '0.2.0', rampgate_psutil: '0.2.1'}
+for m, version in expected.items():
     print('   ', m.__name__, m.__version__)
-    assert m.__version__ == '0.2.0', m
+    assert m.__version__ == version, m
 "
 echo "==> release check OK"

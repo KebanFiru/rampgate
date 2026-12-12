@@ -1,6 +1,6 @@
 [project]
 name = "rampgate-docker"
-version = "0.2.0"
+version = "0.2.1"
 description = "Docker integration for the rampgate admission scheduler: runs Start and Stop actions as containers, classifies exits (OOM, preempted, failed), follows Docker events and maps processes to jobs."
 readme = "README.md"
 license = "Apache-2.0"

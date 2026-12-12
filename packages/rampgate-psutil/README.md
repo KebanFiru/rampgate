@@ -27,7 +27,7 @@ usage = probe.process_tree_usage(pid)       # RSS sum and cores of pid and its d
 - **Set a usage floor yourself if your jobs report no steps.** Unlike `rampgate-nvml`, this probe sets no Rule S floor (`Device.stable_min_usage`).
 - **Report jobs before the device total.** To feed a job's usage together with the device sample, use `engine.observe_sample`. See [Integrating rampgate](https://kebanfiru.github.io/rampgate/integrating/#sampling).
 
-Field-tested once on a CPU/RAM host with rampgate-psutil 0.2.0 ([field report](https://kebanfiru.github.io/rampgate/field-reports/2026-12-11-cpu-device-field-report/)); the two bugs it found (CPU read as 0 when one probe serves several process trees, and a host CPU window shared with every other psutil caller) are fixed in the unreleased version.
+Field-tested once on a CPU/RAM host with rampgate-psutil 0.2.0 ([field report](https://kebanfiru.github.io/rampgate/field-reports/2026-12-11-cpu-device-field-report/)); the two bugs it found (CPU read as 0 when one probe serves several process trees, and a host CPU window shared with every other psutil caller) are fixed in 0.2.1.
 
 ## Links
 

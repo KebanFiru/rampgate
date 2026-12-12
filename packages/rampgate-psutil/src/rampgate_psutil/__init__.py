@@ -24,7 +24,7 @@ import psutil
 
 from rampgate import Device, DeviceObserved, Resources
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = ["MEMORY_UNITS", "HostProbe", "ProcessUsage"]
 

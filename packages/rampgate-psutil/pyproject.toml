@@ -1,6 +1,6 @@
 [project]
 name = "rampgate-psutil"
-version = "0.2.0"
+version = "0.2.1"
 description = "Host RAM and CPU probe for the rampgate admission scheduler: capacity, used RAM, busy cores and process-tree usage through psutil."
 readme = "README.md"
 license = "Apache-2.0"
