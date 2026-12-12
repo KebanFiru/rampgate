@@ -14,6 +14,7 @@ Released: `rampgate`, `rampgate-psutil` and `rampgate-docker` 0.2.1; `rampgate-n
 ### Changed
 - README status: CPU devices are field-tested once (with workarounds on 0.2.0), no longer listed as not yet tested.
 - `./dev release-check` checks each distribution's own version (`rampgate-nvml` 0.2.0, the others 0.2.1).
+- Release workflow: after CI succeeds on a push to `main`, distributions whose version has no tag yet are built and, once the `pypi` environment's deployment is approved, published; the tag is created only after the upload succeeded. Tag pushes still work.
 
 ## 0.2.0 — 2026-11-21
 

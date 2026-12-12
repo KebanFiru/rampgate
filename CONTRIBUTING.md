@@ -25,4 +25,9 @@ Everything runs in Docker; nothing is installed on the host.
 
 ## Releases
 
-Each distribution is released from its own tag, `<distribution>-v<version>` (for example `rampgate-v0.2.0`; the distributions are `rampgate`, `rampgate-nvml`, `rampgate-psutil` and `rampgate-docker`). The release workflow builds that package, checks that the tag matches its version, and publishes it to PyPI with trusted publishing. **Pushing a tag matching `rampgate*-v*` therefore publishes that distribution to PyPI**, and a published version cannot be replaced. Before tagging: bump `version` in the package's `pyproject.toml` and `__version__` in its `__init__.py`, update its `CHANGELOG.md` and run `./dev ci all` and `./dev release-check` (neither uploads anything).
+Each distribution is released from its own tag, `<distribution>-v<version>` (for example `rampgate-v0.2.0`; the distributions are `rampgate`, `rampgate-nvml`, `rampgate-psutil` and `rampgate-docker`). The release workflow (`.github/workflows/release.yml`) builds that package, checks that the tag matches its version, and publishes it to PyPI with trusted publishing. Tags are made in one of two ways:
+
+- **Automatically:** when CI succeeds on a push to `main`, the workflow builds every distribution whose `pyproject.toml` version has no tag yet and, once approved, publishes it; only after the upload succeeded does it create the tag (and `v<version>` for `rampgate`) at that commit. A tag therefore means "on PyPI", and a rejected or failed release is tried again on the next push to `main`. **Bumping a version on `main` therefore starts its release.**
+- **By hand:** pushing a tag matching `rampgate*-v*`.
+
+Either way, publishing waits until the `pypi` environment's deployment is approved on GitHub (Settings → Environments → `pypi` → Required reviewers must be set, or nothing waits). A published version cannot be replaced. Before bumping or tagging: bump `version` in the package's `pyproject.toml` and `__version__` in its `__init__.py`, update its `CHANGELOG.md` and the expected versions in `scripts/check_release.sh`, and run `./dev ci all` and `./dev release-check` (neither uploads anything).

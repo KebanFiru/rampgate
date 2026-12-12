@@ -1,6 +1,16 @@
-# Tag-driven releases, one distribution per tag, to PyPI with trusted publishing.
-#   <distribution>-v<version>, e.g. rampgate-v0.2.0 (distributions: rampgate, rampgate-nvml, rampgate-psutil, rampgate-docker)
-# Configure a trusted publisher on PyPI for each project (this workflow, environment "pypi").
+# Releases to PyPI with trusted publishing, one job per distribution
+# (rampgate, rampgate-nvml, rampgate-psutil, rampgate-docker).
+#
+# Two ways in:
+#   - Automatic: when CI succeeds on a push to main, every distribution whose
+#     pyproject version has no `<distribution>-v<version>` tag yet is built and,
+#     once approved, published; its tag (and `v<version>` for rampgate) is created
+#     at that commit only after the upload succeeded. A tag therefore means "on
+#     PyPI", and a rejected or failed release is tried again on the next push.
+#   - Manual: pushing a `<distribution>-v<version>` tag, e.g. rampgate-v0.2.1.
+# Publishing waits for an approval of the "pypi" environment (required reviewers),
+# so nothing reaches PyPI before it is approved. Configure a trusted publisher on
+# PyPI for each project (this workflow, environment "pypi").
 name: release
 
 on:
@@ -10,49 +20,132 @@ on:
       - "rampgate-nvml-v*"
       - "rampgate-psutil-v*"
       - "rampgate-docker-v*"
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  build:
+  plan:
+    # Tag push, or a successful CI run of a push to main (not a pull request).
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     outputs:
-      package: ${{ steps.tag.outputs.package }}
+      packages: ${{ steps.plan.outputs.packages }}
+      sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
-      - name: Package and version from the tag
-        id: tag
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          fetch-depth: 0
+      - name: Distributions to release
+        id: plan
         run: |
-          tag="${GITHUB_REF_NAME}"
-          package="${tag%-v*}"
-          version="${tag##*-v}"
-          declared="$(sed -n 's/^version = "\(.*\)"/\1/p' "packages/$package/pyproject.toml")"
-          if [[ "$declared" != "$version" ]]; then
-            echo "tag $tag does not match packages/$package version $declared" >&2
-            exit 1
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          declared() { sed -n 's/^version = "\(.*\)"/\1/p' "packages/$1/pyproject.toml"; }
+          packages=()
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="${GITHUB_REF_NAME}"
+            package="${tag%-v*}"
+            version="${tag##*-v}"
+            if [[ "$(declared "$package")" != "$version" ]]; then
+              echo "tag $tag does not match packages/$package version $(declared "$package")" >&2
+              exit 1
+            fi
+            packages+=("$package")
+          else
+            git fetch --tags --force origin
+            for package in rampgate rampgate-nvml rampgate-psutil rampgate-docker; do
+              tag="$package-v$(declared "$package")"
+              if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+                echo "$tag exists: nothing to release for $package"
+                continue
+              fi
+              packages+=("$package")
+            done
           fi
-          echo "package=$package" >> "$GITHUB_OUTPUT"
+          json="$(printf '%s\n' "${packages[@]}" | jq -R . | jq -sc 'map(select(length > 0))')"
+          echo "release: $json at $sha"
+          echo "packages=$json" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.packages != '[]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
       - name: Build the dev image
         run: ./dev build
-      - name: CI and the release check
-        run: ./dev ci && ./dev release-check
-      - name: Build ${{ steps.tag.outputs.package }}
-        run: ./dev run uv build --package "${{ steps.tag.outputs.package }}" --out-dir dist
+      - name: CI (tag push only; the automatic path runs after CI passed on this commit)
+        if: github.event_name == 'push'
+        run: ./dev ci
+      - name: Release check
+        run: ./dev release-check
+      - name: Build the distributions
+        run: |
+          for package in $(echo '${{ needs.plan.outputs.packages }}' | jq -r '.[]'); do
+            ./dev run uv build --package "$package" --out-dir "dist/$package"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: dist
           path: dist/
 
   publish:
-    needs: build
+    needs: [plan, build]
     runs-on: ubuntu-latest
     environment: pypi
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.plan.outputs.packages) }}
     permissions:
       id-token: write  # trusted publishing
+      contents: write  # the tag, after the upload
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/${{ matrix.package }}/
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_run'
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          path: repo
+      - name: Tag the published version
+        if: github.event_name == 'workflow_run'
+        working-directory: repo
+        env:
+          PACKAGE: ${{ matrix.package }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' "packages/$PACKAGE/pyproject.toml")"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          tags=("$PACKAGE-v$version")
+          git tag -a "$PACKAGE-v$version" -m "$PACKAGE $version" "$SHA"
+          if [[ "$PACKAGE" == rampgate ]]; then
+            git tag -a "v$version" -m "rampgate $version" "$SHA"
+            tags+=("v$version")
+          fi
+          # Pushed with GITHUB_TOKEN, so the tag does not start this workflow again.
+          git push origin "${tags[@]}"
