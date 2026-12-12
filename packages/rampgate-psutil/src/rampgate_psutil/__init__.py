@@ -6,14 +6,19 @@
 - ``dims`` maps a dimension name to a unit. Memory units are ``bytes``,
   ``KiB``, ``MiB`` and ``GiB``; CPU is ``cores``.
 
-CPU usage is measured between two calls (psutil's ``cpu_percent`` with no
-interval), so the first sample of the host or of a process reports 0 cores.
+CPU usage is measured between two calls, so the first reading of a process
+tree reports 0 cores. One probe may serve many process trees: CPU windows are
+per process and cached per root pid. The host CPU window is per instance
+(``psutil.cpu_times`` deltas, not psutil's global ``cpu_percent`` window), so
+other users of psutil cannot disturb it; the first ``sample`` covers the
+window since construction.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import psutil
 
@@ -36,6 +41,24 @@ class ProcessUsage:
     usage: Resources
 
 
+def _busy_fraction(before: Any, after: Any) -> float:
+    """Busy share of the CPU between two ``psutil.cpu_times()`` readings (as psutil computes it)."""
+
+    def total_and_busy(t: Any) -> tuple[float, float]:
+        fields = t._asdict()
+        total = sum(fields.values())
+        # guest time is already counted in user/nice (Linux).
+        total -= fields.get("guest", 0.0) + fields.get("guest_nice", 0.0)
+        return total, total - fields.get("idle", 0.0) - fields.get("iowait", 0.0)
+
+    total0, busy0 = total_and_busy(before)
+    total1, busy1 = total_and_busy(after)
+    d_total = total1 - total0
+    if d_total <= 0:
+        return 0.0
+    return min(max((busy1 - busy0) / d_total, 0.0), 1.0)
+
+
 class HostProbe:
     """The host's RAM and CPU as one rampgate device."""
 
@@ -53,8 +76,9 @@ class HostProbe:
                 raise ValueError(f"unknown unit {unit!r} for {dim!r}; expected one of {units}")
         self.device_id = device_id
         self.dims: Mapping[str, str] = dims
-        self._procs: dict[int, psutil.Process] = {}
-        psutil.cpu_percent(interval=None)  # start the host's CPU measurement window
+        # root pid -> {pid -> Process} of that root's tree; keeps cpu_percent windows per process.
+        self._procs: dict[int, dict[int, psutil.Process]] = {}
+        self._last_times = psutil.cpu_times()  # start this probe's host CPU window
 
     def device(self) -> Device:
         """The host as a `Device`: total RAM and the logical CPU count."""
@@ -66,7 +90,9 @@ class HostProbe:
         """Everything the host uses right now (``total - available`` RAM, busy cores)."""
         vm = psutil.virtual_memory()
         cores = psutil.cpu_count(logical=True) or 1
-        busy = psutil.cpu_percent(interval=None) / 100 * cores
+        times = psutil.cpu_times()
+        busy = _busy_fraction(self._last_times, times) * cores
+        self._last_times = times
         return DeviceObserved(self.device_id, t, self._resources(vm.total - vm.available, busy))
 
     def process_tree_usage(self, pid: int) -> ProcessUsage:
@@ -75,6 +101,7 @@ class HostProbe:
         Processes that exit while they are being read are skipped. Raises
         ``psutil.NoSuchProcess`` if ``pid`` itself does not exist.
         """
+        self._prune_roots(pid)
         rss = 0
         cores = 0.0
         seen: set[int] = set()
@@ -86,28 +113,44 @@ class HostProbe:
             except (psutil.NoSuchProcess, psutil.ZombieProcess):
                 continue
             seen.add(proc.pid)
-        # Forget processes that are gone, so a reused pid starts a fresh CPU window.
-        for gone in set(self._procs) - seen - {pid}:
-            del self._procs[gone]
+        # Forget this tree's processes that are gone, so a reused pid starts a fresh CPU window.
+        tree = self._procs.get(pid, {})
+        for gone in set(tree) - seen:
+            del tree[gone]
         return ProcessUsage(pid, self.device_id, self._resources(rss, cores))
 
+    def _prune_roots(self, keep: int) -> None:
+        # Drop whole trees whose root has finished, so finished jobs do not leak.
+        for root in [r for r in self._procs if r != keep]:
+            cached = self._procs[root].get(root)
+            if cached is None or not cached.is_running():
+                del self._procs[root]
+
     def _tree(self, pid: int) -> Iterator[psutil.Process]:
-        root = self._process(pid)
+        cache = self._procs.setdefault(pid, {})
+        try:
+            root = self._process(cache, pid)
+        except psutil.NoSuchProcess:
+            self._procs.pop(pid, None)
+            raise
         yield root
         try:
             children = root.children(recursive=True)
         except (psutil.NoSuchProcess, psutil.ZombieProcess):
             return
         for child in children:
-            yield self._process(child.pid, child)
+            yield self._process(cache, child.pid, child)
 
-    def _process(self, pid: int, proc: psutil.Process | None = None) -> psutil.Process:
+    @staticmethod
+    def _process(
+        cache: dict[int, psutil.Process], pid: int, proc: psutil.Process | None = None
+    ) -> psutil.Process:
         # The same Process object across calls keeps cpu_percent's window per process.
-        cached = self._procs.get(pid)
+        cached = cache.get(pid)
         if cached is not None and cached.is_running():
             return cached
         proc = proc if proc is not None else psutil.Process(pid)
-        self._procs[pid] = proc
+        cache[pid] = proc
         return proc
 
     def _resources(self, ram_bytes: float, cores: float) -> Resources:

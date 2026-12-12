@@ -98,3 +98,77 @@ def test_missing_pid_raises() -> None:
     proc.wait()
     with pytest.raises(psutil.NoSuchProcess):
         HostProbe().process_tree_usage(proc.pid)
+
+
+_SLEEPER = "import time; time.sleep(30)"
+
+
+@pytest.fixture
+def two_sleepers() -> Iterator[tuple[subprocess.Popen[bytes], subprocess.Popen[bytes]]]:
+    a = subprocess.Popen([sys.executable, "-c", _SLEEPER])
+    b = subprocess.Popen([sys.executable, "-c", _SLEEPER])
+    try:
+        yield a, b
+    finally:
+        for p in (a, b):
+            p.kill()
+            p.wait()
+
+
+def _scripted_cpu_percent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each Process object reads 0.0 on its first cpu_percent call, 50.0 afterwards."""
+
+    def fake(self: psutil.Process, interval: float | None = None) -> float:
+        if getattr(self, "_test_primed", False):
+            return 50.0
+        self._test_primed = True  # type: ignore[attr-defined]
+        return 0.0
+
+    monkeypatch.setattr(psutil.Process, "cpu_percent", fake)
+
+
+def test_one_probe_serves_several_trees(
+    monkeypatch: pytest.MonkeyPatch,
+    two_sleepers: tuple[subprocess.Popen[bytes], subprocess.Popen[bytes]],
+) -> None:
+    _scripted_cpu_percent(monkeypatch)
+    a, b = two_sleepers
+    probe = HostProbe(dims={"cpu": "cores"})
+    assert probe.process_tree_usage(a.pid).usage["cpu"] == 0
+    assert probe.process_tree_usage(b.pid).usage["cpu"] == 0
+    assert probe.process_tree_usage(a.pid).usage["cpu"] == pytest.approx(0.5)
+    assert probe.process_tree_usage(b.pid).usage["cpu"] == pytest.approx(0.5)
+
+
+def test_dead_roots_are_pruned(
+    two_sleepers: tuple[subprocess.Popen[bytes], subprocess.Popen[bytes]],
+) -> None:
+    a, b = two_sleepers
+    probe = HostProbe(dims={"cpu": "cores"})
+    probe.process_tree_usage(a.pid)
+    probe.process_tree_usage(b.pid)
+    a.kill()
+    a.wait()
+    probe.process_tree_usage(b.pid)
+    assert a.pid not in probe._procs
+    assert b.pid in probe._procs
+
+
+def test_host_cpu_window_is_per_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = psutil.cpu_times()
+    zero = real._replace(**dict.fromkeys(real._fields, 0.0))
+    t0 = zero
+    t_mid = zero._replace(user=10.0, idle=10.0)
+    t1 = zero._replace(user=30.0, idle=70.0)
+    now = {"t": t0}
+    monkeypatch.setattr(psutil, "cpu_times", lambda percpu=False: now["t"])
+
+    probe1 = HostProbe(dims={"cpu": "cores"})
+    now["t"] = t_mid
+    HostProbe(dims={"cpu": "cores"})  # a second constructor must not disturb probe1
+    psutil.cpu_percent(interval=None)  # nor may any other caller of the global window
+    now["t"] = t1
+
+    cores = psutil.cpu_count(logical=True) or 1
+    # probe1's own window is t0 -> t1: 30 busy of 100 total.
+    assert probe1.sample(1.0).used_total["cpu"] == pytest.approx(0.3 * cores)
