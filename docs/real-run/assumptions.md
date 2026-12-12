@@ -41,7 +41,13 @@ Measured on the development machine on 2026-10-28:
 
 ## What the real runs did not test
 
-- Several GPUs, gang jobs, CPU devices, and the cgroup/CPU-RAM variant (deferred to the CPU device work).
+- Several GPUs, gang jobs, CPU devices, and the cgroup/CPU-RAM variant (deferred to the CPU device work). A first CPU/RAM field run has since been reported: see [Field reports](#field-reports).
 - A real framework: PyTorch's caching allocator holds freed memory, so NVML would show its *reserved* memory, not what it allocated.
 - Restarts of the orchestrator during a run (dump/load against real containers).
 - Sub-second allocation spikes.
+
+## Field reports
+
+Runs outside this demonstration, reported by users of a released version. Each finding is reproduced by a test or script before it is fixed, and the report records how it was resolved.
+
+- [2026-12-11: CPU/RAM host with containerised jobs](../field-reports/2026-12-11-cpu-device-field-report.md) (rampgate 0.2.0, rampgate-psutil 0.2.0; 16 cores, 15.2 GiB, a batch of about 110 jobs). Two bugs in `rampgate-psutil` fixed, a container-usage reader added to `rampgate-docker`, two Rule S configuration traps documented, one with a new warning.

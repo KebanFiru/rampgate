@@ -5,6 +5,7 @@ The `Engine` asks an `Estimator` for each waiting job's estimate before every `d
 - `HistoryEstimator(store)`: learns peaks per fingerprint key (Rule H). It answers from the most specific key that has data. The answer is `max(complete records, newer lower bounds)`.
   - **Trusted** only when a complete record gives the value. A lower bound alone (from an OOM) says the job needs *more* than that, so it is untrusted.
   - Running jobs write a record when they become STABLE and when their peak grows. Finished jobs write their final peak.
+  - The first STABLE job of a fingerprint sets the trusted estimate for its siblings. If that job was marked STABLE before its most expensive phase, the estimate is too low; see [jobs with several phases](algorithm.md#rule-s-stability).
 - `NullEstimator()`: always unknown. Every job is untrusted and goes through probation.
 - `StaticEstimator(mapping)`: fixed estimates, for tests.
 

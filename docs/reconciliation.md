@@ -25,7 +25,9 @@ contains the whole state, including actions and history records that were not
 emitted yet. A history record can therefore reach your `HistoryStore` twice (handed
 over by a tick, then the process dies before the next dump): make `put` idempotent
 by its `record_id`. It does **not** contain the policy, the estimator or the config: you
-pass those again on load. Your `HistoryStore` is yours to persist (TrainQ keeps it
+pass those again on load. `engine.dump()` is already JSON-ready: pass it to `json.dump`
+as is, not through `rampgate.serialization.to_data` (which encodes rampgate objects,
+for example actions and events, and raises `TypeError` on the dump's lists). Your `HistoryStore` is yours to persist (TrainQ keeps it
 in SQLite); rampgate assumes it is durable.
 
 ## 2. Load

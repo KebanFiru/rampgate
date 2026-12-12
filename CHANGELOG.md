@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+- Field report from a first CPU/RAM run (`docs/field-reports/`, 2026-12-11) with its reproduction script and a resolution table; linked from docs/real-run/assumptions.md ("Field reports") and the README status.
+- docs/algorithm.md: jobs with several phases (choose `stable_min_usage` from the most expensive phase) and the any-dimension rule of a multi-dimension floor; docs/concepts.md and docs/estimators.md point to it.
+- docs/adapters.md: `obs.used_total` and `usage.usage` in the psutil example, one probe for many trees, `LabelledContainerUsage`; docs/reconciliation.md: `engine.dump()` goes to `json.dump` as is, not through `to_data`.
+
+### Changed
+- README status: CPU devices are field-tested once (with workarounds on 0.2.0), no longer listed as not yet tested.
+
 ## 0.2.0 — 2026-11-21
 
 ### Added

@@ -25,8 +25,14 @@ from rampgate_psutil import HostProbe
 probe = HostProbe("cpu", {"ram": "GiB", "cpu": "cores"})
 device = probe.device()                      # total RAM, logical cores
 obs = probe.sample(t)                        # DeviceObserved: used RAM, busy cores
+used = obs.used_total                        # Resources(ram=..., cpu=...)
 usage = probe.process_tree_usage(pid)        # RSS sum and cores of a process tree
+tree = usage.usage                           # Resources of that tree
 ```
+
+- One probe serves every job's tree: CPU windows are kept per process, cached per root pid (fixed after 0.2.0, which reported 0 cores for all but the last tree sampled). Its host CPU window is its own, so other `psutil.cpu_percent` callers do not disturb `sample`.
+- The first reading of a tree reports 0 cores.
+- A job whose work runs in containers it starts itself is not in its own process tree: add `rampgate_docker.LabelledContainerUsage` (below).
 
 ## rampgate-docker
 
@@ -42,5 +48,6 @@ usage = probe.process_tree_usage(pid)        # RSS sum and cores of a process tr
   A GPU OOM has no `OOMKilled` flag, so a job must print a recognisable message. A job stopped with SIGTERM should exit 143, not 0: 0 means it finished.
 - **`DockerEventWatcher`**: follows Docker's events on a thread. `drain()` hands `JobStarted` / `JobExited` to the Engine's thread.
 - **`ContainerUsageMapper`**: turns probe process samples into per-job usage, summed per job, attempt and device. Processes outside managed containers are left to foreign usage.
+- **`LabelledContainerUsage(client, label="rampgate.job_id", dims)`**: for a job that runs `docker run` itself. Its containers' processes are children of containerd's shim, not of the job's process tree, so `HostProbe.process_tree_usage` misses them while the host total counts them, and rampgate would take the difference for foreign usage. Label each container with the job id (`docker run --label rampgate.job_id=<job id> ...`); `usage()` returns `{job id: Resources}` (cgroup v2 `memory.current` and `cpu.stat` `usage_usec`; the first CPU reading of a container is 0). Add it to the job's tree usage. `dims` take the same units as `HostProbe`. It runs on the host, or in a container with `--pid=host --cgroupns=host`.
 
 The Docker socket is root-equivalent. The repository's `./dev integration` mounts it for integration tests only.
