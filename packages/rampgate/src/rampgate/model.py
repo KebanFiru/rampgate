@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -82,7 +83,8 @@ class Device:
 
     ``stable_min_usage`` is the Rule S usage floor (docs/algorithm.md): a job that reports no
     steps becomes STABLE on this device only after its usage here exceeded the floor
-    in some dimension, and its warm-up counts from that crossing. Off (``Resources()``)
+    in any one of its dimensions (a floor with several dimensions warns), and its warm-up
+    counts from that crossing. Off (``Resources()``)
     by default, because rampgate does not know the device's units;
     ``rampgate_nvml.NvmlProbe`` sets 256 MiB of ``vram``. Without that adapter, set it
     yourself (a CUDA context alone was measured at ~82 MiB).
@@ -110,6 +112,14 @@ class Device:
             raise TypeError("Device.stable_min_usage must be a Resources")
         if not isinstance(self.alloc_granularity, Resources):
             raise TypeError("Device.alloc_granularity must be a Resources")
+        if sum(1 for v in self.stable_min_usage.values() if v > 0) > 1:
+            warnings.warn(
+                f"Device {self.id!r}: stable_min_usage {self.stable_min_usage.to_json()} is "
+                "passed when usage exceeds any one of its dimensions, not all of them; "
+                "set only the dimension the job's most expensive phase reaches",
+                UserWarning,
+                stacklevel=3,
+            )
         object.__setattr__(self, "labels", frozen_map(self.labels))
 
 
