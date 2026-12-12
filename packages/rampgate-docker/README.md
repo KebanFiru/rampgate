@@ -43,6 +43,7 @@ while True:
 - **`classify_exit`**: `OOMKilled`, an OOM message in the log tail (`CUDA out of memory`, `torch.OutOfMemoryError`, …; configurable), or 137 under memory pressure → `OOM`; 0 → `SUCCESS`; 143/137 after a requested stop → `PREEMPTED`/`CANCELLED`; anything else → `FAILURE`.
 - **`DockerEventWatcher`**: follows Docker's event stream on a thread; `drain()` hands the events to the Engine's thread.
 - **`ContainerUsageMapper`**: probe process samples → `JobObserved` per job, attempt and device. Usage outside managed containers is left to rampgate's foreign-usage accounting.
+- **`LabelledContainerUsage`**: memory and CPU per job of containers a job starts itself (`--label rampgate.job_id=<job id>`), read from cgroup v2; add it to the job's process-tree usage.
 
 ## What your training script must do
 

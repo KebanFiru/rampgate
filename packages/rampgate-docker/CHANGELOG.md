@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Added
+- `LabelledContainerUsage`: memory and CPU of running containers summed per value of a label (default `rampgate.job_id`), read from their cgroup v2 files. For jobs that start their own containers, whose processes a process-tree probe cannot see (field report 2026-12-11).
+
 ## 0.2.0 — 2026-11-21
 
 ### Changed
