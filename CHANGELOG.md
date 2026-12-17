@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.2 — 2026-12-17
+
+Released: `rampgate` and `rampgate-docker` 0.2.2; `rampgate-psutil` stays at 0.2.1 and `rampgate-nvml` at 0.2.0 (unchanged).
+
 From the [correlated container failure field report](docs/field-reports/2026-12-13-correlated-container-failure.md) (2026-12-13).
 
 ### Added
@@ -14,6 +18,7 @@ From the [correlated container failure field report](docs/field-reports/2026-12-
 
 ### Fixed
 - `rampgate_docker.DockerEventWatcher` stopped for good when the event stream ended (a daemon restart): running jobs never got their exit. It now reconnects with backoff (`reconnect_backoff_s`), replays events `since` the last one it saw, and reconciles the attempts it saw start (exit classified from the container, or `LOST` if the container is gone). Replayed events are handed over once.
+- Nightly benchmark job: `--seeds 10` passed explicitly, `timeout-minutes: 180`.
 
 ## 0.2.1 — 2026-12-12
 

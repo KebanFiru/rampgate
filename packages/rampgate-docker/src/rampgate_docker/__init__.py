@@ -13,7 +13,7 @@ from rampgate_docker.executor import (
 from rampgate_docker.mapper import ContainerUsageMapper, ProcessSample
 from rampgate_docker.watcher import DockerEventWatcher
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 __all__ = [
     "ATTEMPT_LABEL",

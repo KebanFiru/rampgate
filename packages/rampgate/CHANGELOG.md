@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.2.2 — 2026-12-17
+
+### Added
+- Exit-storm hold, off by default: `Config.exit_storm_count`, `exit_storm_window_s` (30 s), `exit_storm_hold_s` (60 s). That many FAILURE/LOST exits of jobs rampgate did not ask to stop, within the window, hold admission until `exit_storm_hold_s` after the last one; re-queued LOST jobs wait instead of spending their retries. `Warn(ExitStorm)`, `ExitStormHold` explanation. State schema v9 (`State.unexpected_exits`, `State.storm_until`); v8 dumps load with no hold (field report 2026-12-13).
+
 ## 0.2.1 — 2026-12-12
 
 ### Added

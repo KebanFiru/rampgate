@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.2.2 — 2026-12-17
+
+### Added
+- `UsageUnavailable`: `LabelledContainerUsage.usage()` raises it when the daemon cannot list the containers, instead of reading as "no containers" (field report 2026-12-13).
+
+### Changed
+- `classify_exit`: without a requested stop, exit code 125, a runtime error in `State.Error`, and 137/143 without OOM evidence are `LOST` (were `FAILURE`): retried within `max_lost_retries`, estimate unchanged.
+
+### Fixed
+- `DockerEventWatcher` stopped for good when the event stream ended (a daemon restart). It now reconnects with backoff (`reconnect_backoff_s`), replays events `since` the last one it saw, and reconciles missed exits (`LOST` if the container is gone).
+
 ## 0.2.1 — 2026-12-12
 
 ### Added
