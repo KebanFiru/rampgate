@@ -33,9 +33,18 @@ CAN = StopReason.CANCEL
         ),
         ({"ExitCode": 1}, "Traceback\nMemoryError\n", None, False, ExitKind.OOM),
         ({"ExitCode": 1}, "cuda out of memory", None, False, ExitKind.OOM),  # case-insensitive
-        # 137 alone is a SIGKILL; only with memory pressure is it the kernel's OOM killer.
-        ({"ExitCode": 137}, "", None, False, ExitKind.FAILURE),
+        # 137 alone is a SIGKILL from outside (e.g. a daemon restart, field report
+        # 2026-12-13): LOST. Only with memory pressure is it the kernel's OOM killer.
+        ({"ExitCode": 137}, "", None, False, ExitKind.LOST),
+        ({"ExitCode": 143}, "", None, False, ExitKind.LOST),
         ({"ExitCode": 137}, "", None, True, ExitKind.OOM),
+        # docker run's own error, or a runtime error: not the job's fault.
+        ({"ExitCode": 125}, "", None, False, ExitKind.LOST),
+        ({"ExitCode": 128, "Error": "failed to create shim task"}, "", None, False, ExitKind.LOST),
+        ({"ExitCode": 125}, "", PRE, False, ExitKind.FAILURE),  # the core: PREEMPTED + UncleanStop
+        ({"ExitCode": 126}, "", None, False, ExitKind.FAILURE),  # not executable: the job's fault
+        ({"ExitCode": 127}, "", None, False, ExitKind.FAILURE),  # command not found
+        ({"ExitCode": 1, "Error": ""}, "", None, False, ExitKind.FAILURE),
         # After a requested stop: 143/137 are the stop, 0 is a finished job.
         ({"ExitCode": 143}, "", PRE, False, ExitKind.PREEMPTED),
         ({"ExitCode": 137}, "", PRE, True, ExitKind.PREEMPTED),

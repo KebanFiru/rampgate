@@ -26,6 +26,8 @@ DEFAULT_OOM_PATTERNS: Sequence[str] = (
 
 # SIGTERM (143) and SIGKILL (137): what a stopped container usually exits with.
 _STOP_CODES = frozenset({137, 143})
+# `docker run`'s own error (the daemon or the runtime failed, not the job's command).
+_DOCKER_ERROR = 125
 
 
 def classify_exit(
@@ -49,8 +51,16 @@ def classify_exit(
        stop → OOM (the kernel's OOM killer, outside the container's own limit).
     4. Exit code 0 → SUCCESS, even after a requested stop: the work finished.
     5. A requested stop and exit code 143/137 → PREEMPTED or CANCELLED.
-    6. Anything else → FAILURE (after a requested stop, the core turns it into
+    6. Without a requested stop: exit code 125 (``docker run``'s own error), a
+       runtime error in ``State.Error``, or 143/137 (killed from outside, e.g. by
+       a daemon restart) → LOST. The core re-queues a LOST job, bounded by
+       ``max_lost_retries``, without changing its estimate (I12).
+    7. Anything else → FAILURE (after a requested stop, the core turns it into
        PREEMPTED/CANCELLED with ``Warn(UncleanStop)``).
+
+    It also classifies a job that runs ``docker run`` itself: pass
+    ``{"ExitCode": returncode}`` (and ``OOMKilled`` if the container could be
+    inspected), see docs/integrating.md.
     """
     code = int(container_state.get("ExitCode", -1))
     if container_state.get("OOMKilled"):
@@ -65,6 +75,10 @@ def classify_exit(
         return ExitKind.SUCCESS
     if stop_reason is not None and code in _STOP_CODES:
         return ExitKind.PREEMPTED if stop_reason is StopReason.PREEMPT else ExitKind.CANCELLED
+    if stop_reason is None and (
+        code == _DOCKER_ERROR or code in _STOP_CODES or container_state.get("Error")
+    ):
+        return ExitKind.LOST
     # Any other code, also after a requested stop: the core then decides (a FAILURE
     # while STOPPING ends PREEMPTED/CANCELLED with Warn(UncleanStop), docs/concepts.md).
     return ExitKind.FAILURE
