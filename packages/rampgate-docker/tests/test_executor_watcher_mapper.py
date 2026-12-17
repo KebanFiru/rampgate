@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -265,3 +266,82 @@ def test_mapper_caches_labels(monkeypatch: pytest.MonkeyPatch) -> None:
     assert mapper.map([_Sample(1, "gpu0", Resources(vram=2))], 1.0) == [
         JobObserved("a", "gpu0", 1.0, Resources(vram=2), attempt=1)
     ]
+
+
+def _wait_for(predicate: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.005)
+
+
+def test_watcher_reconnects_since_the_last_event_and_reconciles_missed_exits() -> None:
+    # Field report 2026-12-13: a daemon restart ends the stream; the exits it took
+    # with it must still reach the Engine.
+    client = FakeClient()
+    killed = _labelled(client, job="j1")
+    removed = _labelled(client, job="j2")
+    running = _labelled(client, job="j3")
+    client.next_streams = [
+        [
+            docker_event("start", killed, time=100),
+            docker_event("start", removed, time=100),
+            docker_event("start", running, time=101),
+            ConnectionError("daemon went away"),
+        ],
+        ConnectionError("still down"),  # the first reconnect fails
+        [docker_event("start", running, time=101)],  # replayed: handled once
+    ]
+    client.stream = []
+    killed.state = {"Running": False, "Status": "exited", "ExitCode": 137}
+    removed.removed = True
+    running.state = {"Running": True, "Status": "running"}
+    exits: list[dict[str, Any]] = []
+    watcher = DockerEventWatcher(
+        client,
+        clock=lambda: 9.0,
+        on_exit=lambda r: exits.append(dict(r)),
+        reconnect_backoff_s=(0.001, 0.002),
+    )
+    watcher.start()
+    _wait_for(lambda: watcher.reconnects >= 1)
+    watcher.stop()
+    events = watcher.drain()
+    assert events[:3] == [JobStarted(j, 1, 9.0) for j in ("j1", "j2", "j3")]
+    assert sorted(events[3:], key=lambda e: e.job_id) == [
+        JobExited("j1", 1, ExitKind.LOST, 9.0),  # 137, no stop, no memory pressure
+        JobExited("j2", 1, ExitKind.LOST, 9.0),  # container gone: exit unknown
+    ]
+    assert client.event_since[:3] == [None, 101, 101]
+    assert [type(e).__name__ for e in watcher.errors] == ["ConnectionError", "ConnectionError"]
+    assert {r["job_id"]: r["kind"] for r in exits} == {"j1": "LOST", "j2": "LOST"}
+
+
+def test_watcher_reconcile_skips_attempts_that_already_died() -> None:
+    client = FakeClient()
+    container = _labelled(client)
+    container.state = {"ExitCode": 1}
+    watcher = DockerEventWatcher(client, clock=lambda: 1.0)
+    watcher.handle(docker_event("start", container))
+    watcher.handle(docker_event("die", container))
+    assert watcher.reconcile() == []
+    assert watcher.handle(docker_event("die", container)) is None  # a replay
+    assert watcher.drain() == [JobStarted("j1", 1, 1.0), JobExited("j1", 1, ExitKind.FAILURE, 1.0)]
+
+
+def test_watcher_stop_ends_the_reconnect_wait() -> None:
+    client = FakeClient()
+    client.next_streams = [[ConnectionError("gone")]]
+    client.stream = []
+    watcher = DockerEventWatcher(client, clock=lambda: 1.0, reconnect_backoff_s=(30.0, 60.0))
+    watcher.start()
+    _wait_for(lambda: len(watcher.errors) == 1)
+    watcher.stop()
+    assert watcher._thread is not None
+    assert not watcher._thread.is_alive()
+
+
+def test_watcher_rejects_a_bad_backoff() -> None:
+    with pytest.raises(ValueError, match="reconnect_backoff_s"):
+        DockerEventWatcher(FakeClient(), clock=lambda: 1.0, reconnect_backoff_s=(2.0, 1.0))

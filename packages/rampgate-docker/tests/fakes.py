@@ -93,14 +93,41 @@ class FakeClient:
     containers: FakeContainers = field(default_factory=FakeContainers)
     stream: list[dict[str, Any]] = field(default_factory=list)
     event_filters: list[dict[str, Any] | None] = field(default_factory=list)
+    event_since: list[Any] = field(default_factory=list)
+    # Streams for the next events() calls, in order (then `stream`): an Exception is
+    # raised by events() itself; an Exception inside a list is raised mid-stream.
+    next_streams: list[Any] = field(default_factory=list)
 
-    def events(self, *, decode: Literal[True], filters: dict[str, Any] | None = None) -> Any:
+    def events(
+        self,
+        *,
+        decode: Literal[True],
+        filters: dict[str, Any] | None = None,
+        since: Any = None,
+    ) -> Any:
         self.event_filters.append(filters)
+        self.event_since.append(since)
+        if self.next_streams:
+            item = self.next_streams.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return _replay(item)
         return iter(self.stream)
 
 
-def docker_event(action: str, container: FakeContainer, **attributes: str) -> dict[str, Any]:
+def _replay(items: list[Any]) -> Any:
+    for item in items:
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+def docker_event(
+    action: str, container: FakeContainer, *, time: int | None = None, **attributes: str
+) -> dict[str, Any]:
+    extra = {} if time is None else {"time": time}
     return {
+        **extra,
         "Type": "container",
         "Action": action,
         "id": container.id,
