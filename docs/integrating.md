@@ -55,6 +55,25 @@ Your training script should:
 - resume when `RAMPGATE_RESUME=1`;
 - let the framework's OOM error reach its log, so `classify_exit` recognizes it.
 
+### A job that runs `docker run` itself
+
+A host process that runs its work with `subprocess.run(["docker", "run", ...], check=True)` exits `1` whenever a container fails, because `CalledProcessError` is not caught. rampgate then cannot tell a container OOM, a Docker daemon error (`125`) and a bug in the job apart: all three become `FAILURE`. Two changes fix this:
+
+- The job passes its container's exit code on: catch `CalledProcessError` and `sys.exit(err.returncode)`.
+- The runner classifies that code with `rampgate_docker.classify_exit`, instead of mapping codes itself:
+
+```python
+kind = classify_exit(
+    {"ExitCode": rc, "OOMKilled": oom_killed},  # OOMKilled if the container could be inspected
+    log_tail,
+    memory_pressure=host_near_capacity,
+)
+```
+
+Do **not** map a bare `137` to `OOM`. A SIGKILL also comes from a Docker daemon restart. In the [field report](field-reports/2026-12-13-correlated-container-failure.md), five jobs exited `137`/`125` together while the host had 5 GiB of RAM free. As OOMs, all five estimates would have grown by `oom_growth` for nothing. `classify_exit` calls a `137` an OOM only with `OOMKilled` or under memory pressure. `125`, a runtime error, and a `137`/`143` that nobody asked for become `LOST`, which re-queues the job without changing its estimate. To read `OOMKilled`, run the container without `--rm`, `docker inspect` it after it exits, then remove it.
+
+When several jobs share one Docker daemon, also turn on the [exit-storm hold](algorithm.md#exit-storm-hold) (e.g. `Config(exit_storm_count=3)`), so rampgate does not refill every slot while the daemon restarts.
+
 ## Persistence
 
 Dump the engine (`engine.dump()`, JSON) after each tick or periodically. After a restart, `Engine.load(...)` and reconcile the running jobs from your executor: see [Restarts and reconciliation](reconciliation.md). The history store must be durable on its own.

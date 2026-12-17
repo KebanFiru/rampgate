@@ -72,6 +72,7 @@ Every action has a deterministic `action_id`, so applying it twice is detectable
 - `DeviceHeldFor(device, job)`: an earlier job in the queue, or an isolation retry, holds the device.
 - `WaitingForExclusiveDevice(device)`: a trusted job whose charge is capped on the device (`E × m + q > C − F`: it can only run alone there) waits for the other managed jobs to finish. Not a warning.
 - `WaitingForSibling(job)`: a job with the same template died before its peak was measured; this one waits until the measured peak reaches the estimator (`job` is the sibling whose run will measure it).
+- `ExitStormHold(until)`: admission is held after several unexpected exits close together ([exit-storm hold](algorithm.md#exit-storm-hold), off by default).
 
 ## Warnings
 
@@ -80,5 +81,6 @@ Edge-triggered warnings are raised once with `Warn` when their condition starts,
 - `CapacityExceeded`, `Overcommitted`, `ForeignUsageHigh`, `HintExceeded`, `Unreconciled`.
 - `NoUsageObserved`: a job without steps reached `max_warmup_s` without passing the usage floor.
 - `JobNotObserved`: a running job is missing from `Config.missing_samples_warn` samples in a row.
+- `ExitStorm(exits, until)`: the exit-storm hold is active (`Config.exit_storm_count`).
 
 `UncleanStop` and `QueueStopped` are one-shot.

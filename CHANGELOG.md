@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+From the [correlated container failure field report](docs/field-reports/2026-12-13-correlated-container-failure.md) (2026-12-13).
+
+### Added
+- Exit-storm hold, off by default: `Config.exit_storm_count`, `exit_storm_window_s` (30 s) and `exit_storm_hold_s` (60 s). That many FAILURE/LOST exits within the window, of jobs rampgate did not ask to stop, hold admission until `exit_storm_hold_s` after the last one. New warning `ExitStorm`, explanation `ExitStormHold`. State schema v9 (`State.unexpected_exits`, `State.storm_until`); v8 dumps load with no hold.
+- `rampgate_docker.UsageUnavailable`: `LabelledContainerUsage.usage()` raises it when the daemon cannot list the containers.
+- docs/integrating.md: jobs that run `docker run` themselves (pass the exit code on, classify it with `classify_exit`, never map a bare 137 to OOM).
+
+### Changed
+- `rampgate_docker.classify_exit`: without a requested stop, exit code 125, a runtime error in `State.Error`, and 137/143 without OOM evidence are `LOST` (were `FAILURE`), so the job is retried within `max_lost_retries` and its estimate is unchanged.
+
+### Fixed
+- `rampgate_docker.DockerEventWatcher` stopped for good when the event stream ended (a daemon restart): running jobs never got their exit. It now reconnects with backoff (`reconnect_backoff_s`), replays events `since` the last one it saw, and reconciles the attempts it saw start (exit classified from the container, or `LOST` if the container is gone). Replayed events are handed over once.
+
 ## 0.2.1 — 2026-12-12
 
 Released: `rampgate`, `rampgate-psutil` and `rampgate-docker` 0.2.1; `rampgate-nvml` stays at 0.2.0 (unchanged).

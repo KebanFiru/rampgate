@@ -51,3 +51,4 @@ Measured on the development machine on 2026-10-28:
 Runs outside this demonstration, reported by users of a released version. Each finding is reproduced by a test or script before it is fixed, and the report records how it was resolved.
 
 - [2026-12-11: CPU/RAM host with containerised jobs](../field-reports/2026-12-11-cpu-device-field-report.md) (rampgate 0.2.0, rampgate-psutil 0.2.0; 16 cores, 15.2 GiB, a batch of about 110 jobs). Two bugs in `rampgate-psutil` fixed, a container-usage reader added to `rampgate-docker`, two Rule S configuration traps documented, one with a new warning.
+- [2026-12-13: correlated container failure](../field-reports/2026-12-13-correlated-container-failure.md) (same host, rampgate 0.2.0). A Docker disruption killed all 5 running jobs in one tick. Docker's `125` and kills from outside are now classified `LOST`, `DockerEventWatcher` reconnects after a daemon restart, and an opt-in exit-storm hold was added to the core.

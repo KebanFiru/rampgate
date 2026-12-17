@@ -41,6 +41,7 @@ nav:
   - Benchmark: benchmark.md
   - Real hardware: real-run/assumptions.md
   - Field report (CPU, 2026-12-11): field-reports/2026-12-11-cpu-device-field-report.md
+  - Field report (containers, 2026-12-13): field-reports/2026-12-13-correlated-container-failure.md
   - Prior art: prior-art.md
 not_in_nav: |
   benchmark/**
