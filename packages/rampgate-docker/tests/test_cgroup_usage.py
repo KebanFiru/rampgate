@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from fakes import FakeClient, FakeContainer
-from rampgate_docker import JOB_LABEL, LabelledContainerUsage
+from rampgate_docker import JOB_LABEL, LabelledContainerUsage, UsageUnavailable
 
 SYSTEMD = "0::/system.slice/docker-{id}.scope\n"
 CGROUPFS = "0::/docker/{id}\n"
@@ -94,3 +94,21 @@ def test_custom_label_and_unknown_unit(host: _Host) -> None:
     assert _reader(host, [0.0], label="pipeline.job").usage()["x"]["ram"] == 2
     with pytest.raises(ValueError, match="unknown unit"):
         LabelledContainerUsage(host.client, dims={"ram": "MB"})
+
+
+def test_an_unreachable_daemon_is_not_no_containers(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Field report 2026-12-13: during a daemon restart, the job's containers must
+    # not read as "none" (its usage would fall to the host-only part).
+    usage = LabelledContainerUsage(
+        host.client, proc_root=host.proc, cgroup_root=host.cgroup, clock=lambda: 1.0
+    )
+
+    def down(**_kwargs: object) -> list[FakeContainer]:
+        raise ConnectionError("daemon went away")
+
+    monkeypatch.setattr(host.client.containers, "list", down)
+    with pytest.raises(UsageUnavailable, match="daemon went away") as info:
+        usage.usage()
+    assert isinstance(info.value.__cause__, ConnectionError)

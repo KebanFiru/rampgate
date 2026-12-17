@@ -1,6 +1,6 @@
 """Docker executor, exit classification, event watcher, container usage (docs/adapters.md)."""
 
-from rampgate_docker.cgroup import LabelledContainerUsage
+from rampgate_docker.cgroup import LabelledContainerUsage, UsageUnavailable
 from rampgate_docker.classify import DEFAULT_OOM_PATTERNS, classify_exit
 from rampgate_docker.executor import (
     ATTEMPT_LABEL,
@@ -27,5 +27,6 @@ __all__ = [
     "DockerExecutor",
     "LabelledContainerUsage",
     "ProcessSample",
+    "UsageUnavailable",
     "classify_exit",
 ]

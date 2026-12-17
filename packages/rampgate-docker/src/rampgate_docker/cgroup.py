@@ -19,7 +19,14 @@ from typing import Any
 from rampgate import Resources
 from rampgate_docker.executor import JOB_LABEL, DockerClientLike
 
-__all__ = ["LabelledContainerUsage"]
+__all__ = ["LabelledContainerUsage", "UsageUnavailable"]
+
+
+class UsageUnavailable(RuntimeError):
+    """The Docker daemon could not be asked which containers run (it restarted or
+    went away). Not the same as "no containers": skip this tick's observations of
+    the jobs this usage serves instead of reporting their host-only usage."""
+
 
 _MEMORY_UNITS: Mapping[str, int] = {"bytes": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30}
 _CPU_UNIT = "cores"
@@ -36,6 +43,11 @@ class LabelledContainerUsage:
     ``MiB``, ``GiB``, ``cores``), so both can be added. CPU is measured between
     two calls: a container's first reading is 0 cores. Containers that exit
     while being read are skipped.
+
+    If the daemon cannot list the containers, ``usage`` raises
+    `UsageUnavailable`. Build the client with a short timeout
+    (``docker.from_env(timeout=5)``): a daemon that does not answer otherwise
+    blocks the caller's tick for docker-py's default of 60 s.
     """
 
     def __init__(
@@ -69,7 +81,11 @@ class LabelledContainerUsage:
         ram: dict[str, float] = {}
         cores: dict[str, float] = {}
         seen: set[str] = set()
-        for container in self.client.containers.list(filters={"label": self.label}):
+        try:
+            containers = self.client.containers.list(filters={"label": self.label})
+        except Exception as exc:  # docker.errors.APIError, requests' ConnectionError, ...
+            raise UsageUnavailable(f"cannot list containers: {exc}") from exc
+        for container in containers:
             value = container.labels.get(self.label)
             cid = container.id
             if value is None or cid is None:
