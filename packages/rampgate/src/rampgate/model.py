@@ -332,6 +332,10 @@ class State:
     removed_devices: frozenset[DeviceId] = frozenset()
     # Counter for JobRuntime.admit_seq and isolate_seq.
     next_order: int = 0
+    # Exit-storm hold (Config.exit_storm_count): times of the latest unexpected exits
+    # (at most exit_storm_count of them), and the time admission resumes.
+    unexpected_exits: tuple[float, ...] = ()
+    storm_until: float | None = None
 
     @classmethod
     def initial(cls, devices: Iterable[Device] = ()) -> State:

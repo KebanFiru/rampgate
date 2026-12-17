@@ -44,6 +44,13 @@ class Config:
     # Warn(JobNotObserved) after this many consecutive device samples without an
     # observation of a running job there (0: never).
     missing_samples_warn: int = 5
+    # Exit-storm hold (docs/algorithm.md): when this many unexpected exits (FAILURE or
+    # LOST, not after a requested stop) fall within exit_storm_window_s, admission
+    # stops until exit_storm_hold_s after the last of them (0: off). Field report
+    # 2026-12-13: a Docker daemon restart killed every running job in one tick.
+    exit_storm_count: int = 0
+    exit_storm_window_s: float = 30
+    exit_storm_hold_s: float = 60
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -69,6 +76,7 @@ class Config:
             "max_lost_retries",
             "min_trusted_observations",
             "missing_samples_warn",
+            "exit_storm_count",
         ):
             if not isinstance(getattr(self, name), int):
                 raise TypeError(f"{name} must be an int")

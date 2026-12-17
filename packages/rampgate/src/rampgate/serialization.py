@@ -28,7 +28,7 @@ __all__ = [
 ]
 
 STATE_FORMAT = "rampgate.state"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 
 def _v1_to_v2(payload: Any) -> Any:
@@ -137,6 +137,20 @@ def _v7_to_v8(payload: Any) -> Any:
     return payload
 
 
+def _v8_to_v9(payload: Any) -> Any:
+    """v9 adds the exit-storm hold: ``State.unexpected_exits`` and ``State.storm_until``;
+    v8 dumps start with no unexpected exits and no hold."""
+    if isinstance(payload, dict):
+        out = {k: _v8_to_v9(v) for k, v in payload.items()}
+        if out.get("$t") == "State":
+            out["f"].setdefault("unexpected_exits", {"$tu": []})
+            out["f"].setdefault("storm_until", None)
+        return out
+    if isinstance(payload, list):
+        return [_v8_to_v9(v) for v in payload]
+    return payload
+
+
 # MIGRATIONS[v] upgrades a version-v ``state`` payload to version v + 1.
 MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     1: _v1_to_v2,
@@ -146,6 +160,7 @@ MIGRATIONS: dict[int, Callable[[Any], Any]] = {
     5: _v5_to_v6,
     6: _v6_to_v7,
     7: _v7_to_v8,
+    8: _v8_to_v9,
 }
 
 

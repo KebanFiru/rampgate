@@ -573,3 +573,23 @@ def test_restart_with_downtime_reconciles_and_finishes(
     }
     assert not stuck, (stuck, trace.ticks[-1].now, final.devices, final.active_warnings)
     assert len(final.jobs) == len(scenario.jobs)
+
+
+def test_v8_dump_loads_without_an_exit_storm_and_v9_round_trips_it() -> None:
+    state = replace(Driver().submit().state, unexpected_exits=(1.0, 2.0), storm_until=62.0)
+    assert roundtrip(state) == state
+
+    def strip(node: object) -> object:
+        if isinstance(node, dict):
+            out = {k: strip(v) for k, v in node.items()}
+            if out.get("$t") == "State":
+                out["f"].pop("unexpected_exits", None)  # type: ignore[attr-defined]
+                out["f"].pop("storm_until", None)  # type: ignore[attr-defined]
+            return out
+        if isinstance(node, list):
+            return [strip(v) for v in node]
+        return node
+
+    v8 = {"format": "rampgate.state", "schema_version": 8, "state": strip(to_data(state))}
+    loaded = load_state(v8)
+    assert loaded == replace(state, unexpected_exits=(), storm_until=None)

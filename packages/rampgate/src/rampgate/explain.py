@@ -14,6 +14,7 @@ __all__ = [
     "BlockedByForeignUsage",
     "DeviceHeldFor",
     "EnginePaused",
+    "ExitStormHold",
     "Explanation",
     "GangPartiallyBlocked",
     "GroupBarrier",
@@ -57,6 +58,13 @@ class EnginePaused:
     """The engine is paused; ``reason`` is set when a STOP_QUEUE failure paused it."""
 
     reason: QueueStopped | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExitStormHold:
+    """Admission is held after an exit storm until ``until`` (``Config.exit_storm_count``)."""
+
+    until: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +144,7 @@ Explanation: TypeAlias = (
     | InsufficientResources
     | GroupBarrier
     | EnginePaused
+    | ExitStormHold
     | UnknownEstimateBlocked
     | GangPartiallyBlocked
     | DeviceHeldFor

@@ -435,12 +435,13 @@ def _job_exited(state: State, ev: JobExited, config: Config) -> State:
             state = _record(state, _observed_peaks(rt, lower_bound=False))
             return _put(state, _end_attempt(rt, JobState.SUCCEEDED))
         case ExitKind.FAILURE:
+            state = _unexpected_exit(state, ev.t, config)
             state = _emit(state, Fail(rt.id, rt.attempt, FailReason.EXITED_FAILURE))
             return _put(state, _end_attempt(rt, JobState.FAILED))
         case ExitKind.OOM:
             return _oom(state, rt, ev, config)
         case ExitKind.LOST:
-            return _lost(state, rt, config)
+            return _lost(_unexpected_exit(state, ev.t, config), rt, config)
         case ExitKind.PREEMPTED:
             return _put(state, _end_attempt(rt, JobState.PREEMPTED))
         case ExitKind.CANCELLED:
@@ -605,6 +606,21 @@ def _oom(state: State, rt: JobRuntime, ev: JobExited, config: Config) -> State:
     rt = _requeue(rt)
     state = _emit(state, Requeue(rt.id, rt.attempt, _estimates(rt), RequeueReason.OOM))
     return _put(state, rt)
+
+
+def _unexpected_exit(state: State, t: float, config: Config) -> State:
+    """Exit-storm hold: remember the exit; ``exit_storm_count`` of them within
+    ``exit_storm_window_s`` hold admission until ``exit_storm_hold_s`` after it."""
+    count = config.exit_storm_count
+    if count == 0:
+        return state
+    window = config.exit_storm_window_s
+    recent = sorted([*(x for x in state.unexpected_exits if x >= t - window), t])[-count:]
+    until = state.storm_until
+    if len(recent) == count and recent[0] >= recent[-1] - window:
+        end = recent[-1] + config.exit_storm_hold_s
+        until = end if until is None else max(until, end)
+    return replace(state, unexpected_exits=tuple(recent), storm_until=until)
 
 
 def _lost(state: State, rt: JobRuntime, config: Config) -> State:

@@ -16,6 +16,7 @@ from rampgate.resources import Resources
 __all__ = [
     "Action",
     "CapacityExceeded",
+    "ExitStorm",
     "Fail",
     "FailReason",
     "ForeignUsageHigh",
@@ -242,6 +243,15 @@ class QueueStopped:
     job_id: JobId
 
 
+@dataclass(frozen=True, slots=True)
+class ExitStorm:
+    """``exits`` unexpected exits within ``Config.exit_storm_window_s``: admission is held
+    until ``until`` (``Config.exit_storm_count``). Edge-triggered: cleared when the hold ends."""
+
+    exits: int
+    until: float
+
+
 WarningKind: TypeAlias = (
     CapacityExceeded
     | Overcommitted
@@ -252,6 +262,7 @@ WarningKind: TypeAlias = (
     | HintExceeded
     | NoUsageObserved
     | JobNotObserved
+    | ExitStorm
 )
 
 
@@ -263,6 +274,7 @@ EDGE_TRIGGERED: tuple[type, ...] = (
     HintExceeded,
     NoUsageObserved,
     JobNotObserved,
+    ExitStorm,
 )
 
 
@@ -282,6 +294,8 @@ def warning_key(w: WarningKind) -> tuple[str, tuple[str, ...]]:
             return kind, (w.job_id, str(w.attempt), w.device_id)
         case QueueStopped():
             return kind, (w.group, w.job_id)
+        case ExitStorm():
+            return kind, ()
 
 
 def key_id(kind: str, key: tuple[str, ...]) -> str:

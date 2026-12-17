@@ -30,6 +30,7 @@ from typing import Protocol
 from rampgate.actions import (
     Action,
     CapacityExceeded,
+    ExitStorm,
     ForeignUsageHigh,
     GroupCompleted,
     HintExceeded,
@@ -55,6 +56,7 @@ from rampgate.explain import (
     BlockedByForeignUsage,
     DeviceHeldFor,
     EnginePaused,
+    ExitStormHold,
     Explanation,
     GangPartiallyBlocked,
     InsufficientResources,
@@ -94,6 +96,7 @@ __all__ = [
     "managed_changes",
     "managed_load",
     "measured_free",
+    "storm_hold",
 ]
 
 _WARMING_LIKE = (JobState.STARTING, JobState.WARMING)
@@ -568,8 +571,14 @@ def _isolation_wait(
     return None
 
 
+def storm_hold(state: State, now: float) -> float | None:
+    """The time admission resumes after an exit storm, or None (``Config.exit_storm_count``)."""
+    until = state.storm_until
+    return until if until is not None and now < until else None
+
+
 def _admit(tick: _Tick, policy: OrderingPolicy, admission: Admission) -> None:  # noqa: PLR0915 - one ordered pass
-    if tick.state.paused:
+    if tick.state.paused or storm_hold(tick.state, tick.now) is not None:
         return
     tick.admission_evaluated = True
     loads = device_loads(tick.state, tick.now, tick.config)
@@ -861,6 +870,9 @@ def _edge_warnings(tick: _Tick) -> None:
                 seen = rt.obs_sample.get(d)
                 if ds is not None and seen is not None and ds.samples - seen >= missing:
                     add(JobNotObserved(rt.id, rt.attempt, d))
+    until = storm_hold(tick.state, tick.now)
+    if until is not None:
+        add(ExitStorm(len(tick.state.unexpected_exits), until))
 
     owned = (
         CapacityExceeded,
@@ -869,6 +881,7 @@ def _edge_warnings(tick: _Tick) -> None:
         HintExceeded,
         NoUsageObserved,
         JobNotObserved,
+        ExitStorm,
     )
     active = {k: w for k, w in tick.state.active_warnings.items() if isinstance(w, owned)}
     if not tick.admission_evaluated:
@@ -887,6 +900,8 @@ def _explain_waiting(tick: _Tick, policy: OrderingPolicy) -> None:
             tick.explanations[rt.id] = EnginePaused(state.pause_reason)
         elif rt.state is JobState.PREEMPTED:
             tick.explanations[rt.id] = AwaitingResume()
+        elif (until := storm_hold(state, tick.now)) is not None:
+            tick.explanations[rt.id] = ExitStormHold(until)
         elif rt.id not in tick.explanations:
             reason = policy.explain_blocked(state, rt.id)
             if reason is not None:
